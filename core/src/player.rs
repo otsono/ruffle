@@ -2442,10 +2442,17 @@ impl Player {
         self.update_mouse_state(EnumSet::empty(), false, &mut false);
 
         // GC
+        self.gc_arena.borrow_mut().collect_debt();
         if std::mem::take(&mut self.needs_gc) {
-            self.gc_arena.borrow_mut().finish_cycle();
-        } else {
-            self.gc_arena.borrow_mut().collect_debt();
+            // Content asked for a collection (`System.gc`, `Loader.unloadAndStop(true)`). The collector paces itself by
+            // object count, so the megabytes an unloaded movie owns (its data, shapes and bitmaps) would
+            // otherwise wait for an unrelated amount of allocation before being freed. A cycle already in
+            // progress may have marked the content before it was unloaded, so finish it and collect again.
+            let mut arena = self.gc_arena.borrow_mut();
+            if arena.collection_phase() != gc_arena::arena::CollectionPhase::Sleeping {
+                arena.finish_cycle();
+            }
+            arena.finish_cycle();
         }
 
         rval
