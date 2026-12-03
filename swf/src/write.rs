@@ -448,16 +448,23 @@ impl<W: Write> Writer<W> {
             }
 
             Tag::DefineBitsJpeg3(ref jpeg) => {
+                // DefineBitsJPEG4 is DefineBitsJPEG3 with a deblocking parameter
+                // between the offset of the alpha data and the image data.
+                let (tag_code, header_len) = if jpeg.version >= 4 {
+                    (TagCode::DefineBitsJpeg4, 8)
+                } else {
+                    (TagCode::DefineBitsJpeg3, 6)
+                };
                 self.write_tag_header(
-                    TagCode::DefineBitsJpeg3,
-                    (jpeg.data.len() + jpeg.alpha_data.len() + 6) as u32,
+                    tag_code,
+                    (jpeg.data.len() + jpeg.alpha_data.len() + header_len) as u32,
                 )?;
                 self.write_u16(jpeg.id)?;
+                self.write_u32(jpeg.data.len() as u32)?;
+                // TODO(Herschel): Verify deblocking parameter is zero in version 3.
                 if jpeg.version >= 4 {
                     self.write_fixed8(jpeg.deblocking)?;
                 }
-                // TODO(Herschel): Verify deblocking parameter is zero in version 3.
-                self.write_u32(jpeg.data.len() as u32)?;
                 self.output.write_all(jpeg.data)?;
                 self.output.write_all(jpeg.alpha_data)?;
             }
@@ -526,7 +533,6 @@ impl<W: Write> Writer<W> {
             Tag::DefineFont2(ref font) => self.write_define_font_2(font)?,
             Tag::DefineFont4(ref font) => self.write_define_font_4(font)?,
 
-            #[expect(clippy::unusual_byte_groupings)]
             Tag::DefineFontAlignZones {
                 id,
                 thickness,
@@ -541,7 +547,7 @@ impl<W: Write> Writer<W> {
                     self.write_i16(zone.width)?;
                     self.write_i16(zone.bottom)?;
                     self.write_i16(zone.height)?;
-                    self.write_u8(0b000000_11)?; // Always 2 dimensions.
+                    self.write_u8(((zone.has_y as u8) << 1) | zone.has_x as u8)?;
                 }
             }
 
@@ -2331,6 +2337,159 @@ mod tests {
         let reread = reader.read_tag().unwrap();
 
         assert_eq!(reread, Tag::DefineText2(Box::new(text)));
+    }
+
+    fn font_with_glyphs(flags: FontFlag, num_glyphs: u16) -> Font<'static> {
+        let has_layout = flags.contains(FontFlag::HAS_LAYOUT);
+        Font {
+            version: 3,
+            id: 1,
+            name: SwfStr::from_bytes(b"Font"),
+            language: Language::Unknown,
+            layout: has_layout.then(|| FontLayout {
+                ascent: 100,
+                descent: 20,
+                leading: 5,
+                kerning: vec![KerningRecord {
+                    left_code: 0,
+                    right_code: 1,
+                    adjustment: Twips::new(7),
+                }],
+            }),
+            glyphs: (0..num_glyphs)
+                .map(|code| Glyph {
+                    shape_records: vec![],
+                    code,
+                    advance: if has_layout { 30 } else { 0 },
+                    bounds: has_layout.then(Rectangle::default),
+                })
+                .collect(),
+            flags,
+        }
+    }
+
+    /// Writes a font, and checks what reading it back gives.
+    fn assert_font_reads_back(font: &Font, expected: &Font) {
+        use crate::read::Reader;
+
+        let mut buf = Vec::new();
+        let mut writer = Writer::new(&mut buf, 10);
+        writer.write_define_font_2(font).unwrap();
+
+        let mut reader = Reader::new(&buf, 10);
+        let reread = reader.read_tag().unwrap();
+        assert_eq!(reread, Tag::DefineFont2(Box::new(expected.clone())));
+    }
+
+    #[test]
+    fn write_define_font_2_wide_offsets_flag() {
+        // The font asks for wide offsets, even though narrow ones would fit.
+        let font = font_with_glyphs(
+            FontFlag::HAS_WIDE_CODES | FontFlag::HAS_WIDE_OFFSETS | FontFlag::HAS_LAYOUT,
+            2,
+        );
+        assert_font_reads_back(&font, &font);
+    }
+
+    #[test]
+    fn write_define_font_2_narrow_codes() {
+        // Neither wide codes nor ANSI.
+        let font = font_with_glyphs(FontFlag::HAS_LAYOUT, 2);
+        assert_font_reads_back(&font, &font);
+    }
+
+    #[test]
+    fn write_define_font_2_large_offset_table() {
+        // The glyph shapes alone fit in 16 bits,
+        // but their offsets from the start of the OffsetTable do not.
+        let font = font_with_glyphs(FontFlag::HAS_WIDE_CODES, 20000);
+        let mut expected = font.clone();
+        expected.flags |= FontFlag::HAS_WIDE_OFFSETS;
+        assert_font_reads_back(&font, &expected);
+    }
+
+    #[test]
+    fn write_define_font_2_no_glyphs_with_layout() {
+        let font = font_with_glyphs(FontFlag::HAS_WIDE_CODES | FontFlag::HAS_LAYOUT, 0);
+        assert_font_reads_back(&font, &font);
+
+        let font = font_with_glyphs(
+            FontFlag::HAS_WIDE_CODES | FontFlag::HAS_WIDE_OFFSETS | FontFlag::HAS_LAYOUT,
+            0,
+        );
+        assert_font_reads_back(&font, &font);
+    }
+
+    #[test]
+    fn write_define_bits_jpeg_4() {
+        use crate::read::Reader;
+
+        let tag = Tag::DefineBitsJpeg3(DefineBitsJpeg3 {
+            id: 1,
+            version: 4,
+            deblocking: Fixed8::from_f32(0.5),
+            data: b"abc",
+            alpha_data: b"xy",
+        });
+
+        let mut buf = Vec::new();
+        super::write_tag(&tag, 10, &mut buf).unwrap();
+        assert_eq!(
+            buf,
+            [
+                0b10_001101,
+                0b00010110, // DefineBitsJPEG4, 13 bytes
+                1,
+                0, // ID
+                3,
+                0,
+                0,
+                0, // Offset of the alpha data
+                0x80,
+                0, // Deblocking
+                b'a',
+                b'b',
+                b'c', // Image data
+                b'x',
+                b'y', // Alpha data
+            ]
+        );
+
+        let mut reader = Reader::new(&buf, 10);
+        assert_eq!(reader.read_tag().unwrap(), tag);
+    }
+
+    #[test]
+    fn write_define_font_align_zones_masks() {
+        use crate::read::Reader;
+
+        let zone = |has_x, has_y| FontAlignZone {
+            left: 1,
+            width: 2,
+            bottom: 3,
+            height: 4,
+            has_x,
+            has_y,
+        };
+        let tag = Tag::DefineFontAlignZones {
+            id: 1,
+            thickness: FontThickness::Thin,
+            zones: vec![
+                zone(false, false),
+                zone(true, false),
+                zone(false, true),
+                zone(true, true),
+            ],
+        };
+
+        let mut buf = Vec::new();
+        super::write_tag(&tag, 10, &mut buf).unwrap();
+        // After the tag header, the ID and the thickness, each zone ends with its mask.
+        let masks: Vec<u8> = buf[5..].chunks(10).map(|zone| zone[9]).collect();
+        assert_eq!(masks, [0b00, 0b01, 0b10, 0b11]);
+
+        let mut reader = Reader::new(&buf, 10);
+        assert_eq!(reader.read_tag().unwrap(), tag);
     }
 
     #[test]
