@@ -848,7 +848,10 @@ impl<'gc> MovieClip<'gc> {
     }
 
     pub fn set_has_pending_script(self, value: bool) {
-        self.0.has_pending_script.set(value);
+        if self.0.has_pending_script.replace(value) != value {
+            // `construct_frame` works this out again, so it has to get here.
+            self.invalidate_frame_construction();
+        }
     }
 
     /// To be called after any change to which frame script this clip has to run.
@@ -868,7 +871,7 @@ impl<'gc> MovieClip<'gc> {
             && self.last_queued_script_frame() != Some(frame)
             && self.has_frame_script(frame)
         {
-            *context.frame_scripts_pending = true;
+            context.note_frame_scripts_pending();
         }
     }
 
@@ -965,6 +968,8 @@ impl<'gc> MovieClip<'gc> {
                 // the current frame, the goto is properly queued.
 
                 self.0.queued_goto.set(Some(goto_info));
+                // Running frame scripts also runs queued gotos.
+                context.note_frame_scripts_pending();
 
                 // In SWFv9, the goto doesn't run a nested frame, so if we have
                 // a frame script on that frame, add ourselves to the frame
@@ -2849,7 +2854,7 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
         unlock!(write, MovieClipData, object2).set(Some(to));
         if self.parent().is_none() {
             context.orphan_manager.add_orphan_obj(self.into());
-            *context.frame_scripts_pending = true;
+            context.note_frame_scripts_pending();
         }
     }
 
