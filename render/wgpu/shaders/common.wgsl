@@ -38,6 +38,15 @@ struct common__VertexInputUv {
 /// Common uniform layout shared by all shaders.
 @group(0) @binding(0) var<uniform> common__globals: common__Globals;
 
+/// Rounds to the nearest whole number, and a half to the even one, as Flash Player does.
+/// The built-in `round` is left to the backend where a half is concerned.
+fn common__round_half_even(value: vec2<f32>) -> vec2<f32> {
+    let nearest = floor(value + 0.5);
+    let is_half = select(vec2<f32>(0.0), vec2<f32>(1.0), fract(value) == vec2<f32>(0.5));
+    let is_odd = nearest - 2.0 * floor(nearest * 0.5);
+    return nearest - is_half * is_odd;
+}
+
 /// Takes a position in object space to clip space, through the object's world matrix.
 ///
 /// On a supersampled target the position is put where Flash Player's rasterizer has it. A
@@ -50,7 +59,7 @@ fn common__to_clip_space(world_matrix: mat4x4<f32>, position: vec4<f32>) -> vec4
     if (grid > 0.0) {
         let origin = (world_matrix * vec4<f32>(0.0, 0.0, 0.0, 1.0)).xy;
         placed = vec4<f32>(
-            round((placed.xy - origin) * grid) / grid
+            common__round_half_even((placed.xy - origin) * grid) / grid
                 + floor(origin * grid + 0.001) / grid
                 // An edge that crosses a row exactly between two samples takes the one
                 // after it more often than not, hence the nudge across.

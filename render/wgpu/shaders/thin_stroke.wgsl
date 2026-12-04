@@ -32,7 +32,7 @@ struct VertexOutput {
 
 /// The nearest quarter of a pixel, which is as fine as Flash Player places a point.
 fn quarter(point: vec2<f32>) -> vec2<f32> {
-    return floor(point * 4.0 + 0.5) / 4.0;
+    return common__round_half_even(point * 4.0) / 4.0;
 }
 
 /// Half the width of the band Flash Player draws along a segment that runs by `along`
@@ -53,7 +53,7 @@ fn half_band(along: vec2<f32>, of_curve: bool, width: f32) -> vec2<f32> {
     if (reach == 0.0) {
         return vec2<f32>(0.0, 0.0);
     }
-    let size = round(abs(vec2<f32>(halves.y, halves.x)) * width / reach);
+    let size = common__round_half_even(abs(vec2<f32>(halves.y, halves.x)) * width / reach);
     var way = vec2<f32>(1.0, 1.0);
     if (quarters.y > 0.005) {
         way.x = -1.0;
@@ -117,7 +117,7 @@ fn main_vertex(in: VertexInput, @builtin(instance_index) instanceIndex: u32) -> 
             if (width > 2.0) {
                 // A wide stroke is round wherever a segment ends.
                 let turn = f32(part - 1) * 0.39269908;
-                corner = here + round(vec2<f32>(cos(turn), sin(turn)) * width) / 4.0;
+                corner = here + common__round_half_even(vec2<f32>(cos(turn), sin(turn)) * width) / 4.0;
             } else if (size.x != size.y && size.x != 0.0 && size.y != 0.0) {
                 // Of the bands one pixel wide, only one that is neither straight nor diagonal
                 // has its ends rounded off, with a cap through the eight points its corners
