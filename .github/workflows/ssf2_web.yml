@@ -1,0 +1,75 @@
+name: SSF2 web build
+
+# Builds the self-hosted web package from this branch and publishes it as a
+# pre-release of this fork. Not part of upstream Ruffle.
+on:
+  push:
+    branches: [ssf2]
+  workflow_dispatch:
+
+concurrency:
+  group: ssf2-web
+  cancel-in-progress: true
+
+jobs:
+  build-web:
+    name: Build self-hosted package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+          components: rust-src
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      # wasm-bindgen-cli version must match wasm-bindgen crate version.
+      - name: Install wasm-bindgen
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.127
+
+      - name: Install wasm-opt
+        uses: sigoden/install-binary@v1
+        with:
+          repo: WebAssembly/binaryen
+          tag: version_133
+          name: wasm-opt
+
+      - name: Install node packages
+        working-directory: web
+        run: npm ci
+
+      - name: Build
+        working-directory: web
+        env:
+          BUILD_WASM_MVP: "true"
+        run: |
+          npm run build --workspace=ruffle-core
+          npm run build --workspace=ruffle-selfhosted
+
+      - name: Package
+        id: package
+        run: |
+          tag="ssf2-$(date -u +%Y%m%d)-$(git rev-parse --short HEAD)"
+          (cd web/packages/selfhosted/dist && zip -r "$GITHUB_WORKSPACE/ruffle-$tag-selfhosted.zip" .)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${{ steps.package.outputs.tag }}"
+          gh release create "$tag" "ruffle-$tag-selfhosted.zip" \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "Ruffle with SSF2 fixes ($tag)" \
+            --notes "Self-hosted web build of the \`ssf2\` branch: upstream Ruffle plus fixes that are still in review upstream. Unofficial, not from the Ruffle team."
