@@ -30,6 +30,9 @@ use winit::event_loop::EventLoopProxy;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{ImePurpose as WinitImePurpose, Theme, Window};
 
+/// How long to wait before trying to render again when the surface is occluded.
+const OCCLUDED_REPAINT_DELAY: Duration = Duration::from_millis(100);
+
 /// Integration layer connecting wgpu+winit to egui.
 pub struct GuiController {
     descriptors: Arc<Descriptors>,
@@ -354,6 +357,9 @@ impl GuiController {
                 // Unlike `Timeout`, this returns immediately, so it would repeat
                 // at the movie's frame rate: keep it quiet, it's not an error.
                 tracing::trace!("Surface is occluded, skipping a frame");
+                // Try again later, or `needs_render` would ask for this frame right away.
+                self.last_update = Instant::now();
+                self.repaint_after = OCCLUDED_REPAINT_DELAY;
                 return;
             }
             wgpu::CurrentSurfaceTexture::Validation => {
