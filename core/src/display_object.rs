@@ -1102,6 +1102,7 @@ pub fn render_base<'gc>(
                 ui: context.ui,
                 transform_stack: &mut transform_stack,
                 is_offscreen: true,
+                thin_strokes: context.thin_strokes,
                 use_bitmap_cache: true,
                 stage: context.stage,
                 player_runtime: context.player_runtime,

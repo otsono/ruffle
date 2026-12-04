@@ -17,6 +17,7 @@ use gc_arena::{Collect, Gc, Mutation};
 use ruffle_common::utils::HasPrefixField;
 use ruffle_render::backend::ShapeHandle;
 use ruffle_render::commands::CommandHandler;
+use ruffle_render::tessellator::THIN_STROKE_LIMIT;
 use std::cell::{OnceCell, RefCell, RefMut};
 use swf::{CharacterId, Point, Rectangle, Twips};
 
@@ -56,6 +57,7 @@ impl<'gc> Graphic<'gc> {
             id: swf_shape.id,
             shape_bounds: swf_shape.shape_bounds,
             edge_bounds: swf_shape.edge_bounds,
+            stroke_widths: stroke_widths(&swf_shape),
             shape: swf_shape,
             movie,
             scaled_handle: RefCell::new(TessellationCache::new()),
@@ -92,6 +94,7 @@ impl<'gc> Graphic<'gc> {
                 shape: Vec::new(),
             },
             movie: *context.root_swf,
+            stroke_widths: Box::new([]),
             scaled_handle: RefCell::new(TessellationCache::new()),
         };
 
@@ -136,9 +139,19 @@ impl<'gc> Graphic<'gc> {
         // cached tessellation from another instance at a similar scale.
         let shared = self.0.shared.get();
 
+        // Strokes too thin for this scale are tessellated differently from the rest, where
+        // they are to be drawn as Flash Player draws them into a bitmap.
+        let thin_strokes = if context.thin_strokes {
+            shared
+                .stroke_widths
+                .partition_point(|width| width * current_scale < THIN_STROKE_LIMIT)
+        } else {
+            0
+        };
+
         {
             let mut cache = shared.scaled_handle.borrow_mut();
-            if let Some(handle) = cache.find_near_and_touch(current_scale) {
+            if let Some(handle) = cache.find_near_and_touch(current_scale, thin_strokes) {
                 // Found a cached handle at a similar scale; reuse it.
                 return handle;
             }
@@ -149,11 +162,19 @@ impl<'gc> Graphic<'gc> {
             .library
             .library_for_movie(shared.movie)
             .expect("Graphic's movie has a library");
-        let new_handle = context.renderer.register_shape_with_scale(
-            (&shared.shape).into(),
-            &MovieLibrarySource { library },
-            current_scale,
-        );
+        let new_handle = if thin_strokes > 0 {
+            context.renderer.register_shape_with_thin_strokes(
+                (&shared.shape).into(),
+                &MovieLibrarySource { library },
+                current_scale,
+            )
+        } else {
+            context.renderer.register_shape_with_scale(
+                (&shared.shape).into(),
+                &MovieLibrarySource { library },
+                current_scale,
+            )
+        };
 
         {
             let mut cache = shared.scaled_handle.borrow_mut();
@@ -163,7 +184,7 @@ impl<'gc> Graphic<'gc> {
                 current_scale,
                 cache.len()
             );
-            cache.insert(current_scale, new_handle.clone());
+            cache.insert(current_scale, thin_strokes, new_handle.clone());
         }
 
         new_handle
@@ -341,6 +362,26 @@ struct GraphicShared<'gc> {
     #[collect(require_static)]
     edge_bounds: Rectangle<Twips>,
 
+    /// The width in pixels of each stroke of the shape, thinnest first.
+    #[collect(require_static)]
+    stroke_widths: Box<[f32]>,
+
     #[collect(require_static)]
     scaled_handle: RefCell<TessellationCache>,
+}
+
+fn stroke_widths(shape: &swf::Shape) -> Box<[f32]> {
+    let mut widths: Vec<f32> = shape
+        .shape
+        .iter()
+        .filter_map(|record| match record {
+            swf::ShapeRecord::StyleChange(change) => change.new_styles.as_ref(),
+            _ => None,
+        })
+        .chain([&shape.styles])
+        .flat_map(|styles| &styles.line_styles)
+        .map(|style| style.width().to_pixels() as f32)
+        .collect();
+    widths.sort_by(f32::total_cmp);
+    widths.into_boxed_slice()
 }

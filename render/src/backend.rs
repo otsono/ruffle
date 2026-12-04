@@ -46,6 +46,19 @@ pub trait RenderBackend: Any {
         self.register_shape(shape, bitmap_source)
     }
 
+    /// Like [`Self::register_shape_with_scale`], for a shape whose thin strokes are to be drawn
+    /// the way Flash Player draws them into a bitmap: a pixel wide and, where level or upright,
+    /// on whole pixels.
+    fn register_shape_with_thin_strokes(
+        &mut self,
+        shape: DistilledShape,
+        bitmap_source: &dyn BitmapSource,
+        scale: f32,
+    ) -> ShapeHandle {
+        // Default implementation draws them as any other stroke
+        self.register_shape_with_scale(shape, bitmap_source, scale)
+    }
+
     fn render_offscreen(
         &mut self,
         handle: BitmapHandle,

@@ -2,7 +2,7 @@ use crate::blend::{ComplexBlend, TrivialBlend};
 use crate::layouts::BindLayouts;
 use crate::shaders::Shaders;
 use crate::surface::mask::MaskMode;
-use crate::{PosColorVertex, PosUvVertex, PosVertex};
+use crate::{PosColorVertex, PosUvVertex, PosVertex, ThinStrokeVertex};
 use enum_map::{EnumMap, enum_map};
 use wgpu::{BlendState, PrimitiveTopology, vertex_attr_array};
 
@@ -35,6 +35,18 @@ pub const VERTEX_BUFFERS_DESCRIPTION_COLOR: [Option<wgpu::VertexBufferLayout>; 1
         ],
     })];
 
+pub const VERTEX_BUFFERS_DESCRIPTION_THIN_STROKE: [Option<wgpu::VertexBufferLayout>; 1] =
+    [Some(wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<ThinStrokeVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &vertex_attr_array![
+            0 => Float32x2,
+            1 => Float32x2,
+            2 => Float32,
+            3 => Float32x4,
+        ],
+    })];
+
 #[derive(Debug)]
 pub struct ShapePipeline {
     pub pipelines: EnumMap<MaskMode, wgpu::RenderPipeline>,
@@ -45,6 +57,7 @@ pub struct ShapePipeline {
 pub struct Pipelines {
     pub color: ShapePipeline,
     pub lines: ShapePipeline,
+    pub thin_strokes: ShapePipeline,
     /// Renders a bitmap without any blending, and does
     /// not write to the alpha channel. This is used for
     /// drawing a finished Stage3D buffer onto the background.
@@ -117,6 +130,19 @@ impl Pipelines {
             BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             0,
             PrimitiveTopology::LineStrip,
+        );
+
+        let thin_stroke_pipelines = create_shape_pipeline(
+            "Thin strokes",
+            device,
+            format,
+            &shaders.thin_stroke_shader,
+            msaa_sample_count,
+            &VERTEX_BUFFERS_DESCRIPTION_THIN_STROKE,
+            &colort_bindings,
+            BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            0,
+            PrimitiveTopology::TriangleList,
         );
 
         let gradient_bindings = vec![
@@ -253,6 +279,7 @@ impl Pipelines {
         Self {
             color: color_pipelines,
             lines: lines_pipelines,
+            thin_strokes: thin_stroke_pipelines,
             bitmap: bitmap_pipelines,
             bitmap_opaque,
             bitmap_opaque_dummy_stencil: bitmap_opaque_dummy_depth,

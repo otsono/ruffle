@@ -1387,6 +1387,9 @@ pub fn draw<'gc>(
 ) -> Result<(), BitmapDataDrawError> {
     // Calculate the maximum potential area that this draw call will affect
     let bounds = transform.matrix * source.bounds();
+    // A stroke is never drawn thinner than a pixel, however small the shape is scaled, so what
+    // is drawn can reach half a pixel past bounds that scale the stroke down with the shape.
+    let bounds = bounds.grow(Twips::HALF_PX);
     let mut dirty_region = PixelRegion::from(bounds);
     dirty_region.clamp(target.width(), target.height());
     if dirty_region.width() == 0 || dirty_region.height() == 0 {
@@ -1482,6 +1485,11 @@ pub fn draw<'gc>(
         transform_stack: &mut transform_stack,
         is_offscreen: true,
         use_bitmap_cache: false,
+        // Not at the qualities between and above these.
+        thin_strokes: matches!(
+            quality,
+            StageQuality::Low | StageQuality::High | StageQuality::Best
+        ),
         stage: context.stage,
         player_runtime: context.avm2.player_runtime,
     };

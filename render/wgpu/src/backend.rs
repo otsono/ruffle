@@ -288,11 +288,16 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         shape: DistilledShape,
         bitmap_source: &dyn BitmapSource,
         scale: f32,
+        thin_strokes: bool,
     ) -> Mesh {
         let shape_id = shape.id;
-        let lyon_mesh =
+        let lyon_mesh = if thin_strokes {
             self.shape_tessellator
-                .tessellate_shape_with_scale(shape, bitmap_source, scale);
+                .tessellate_shape_with_thin_strokes(shape, bitmap_source, scale)
+        } else {
+            self.shape_tessellator
+                .tessellate_shape_with_scale(shape, bitmap_source, scale)
+        };
 
         let mut draws = Vec::with_capacity(lyon_mesh.draws.len());
         let mut uniform_buffer = BufferBuilder::new(
@@ -529,7 +534,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         shape: DistilledShape,
         bitmap_source: &dyn BitmapSource,
     ) -> ShapeHandle {
-        let mesh = self.register_shape_internal(shape, bitmap_source, 1.0);
+        let mesh = self.register_shape_internal(shape, bitmap_source, 1.0, false);
         ShapeHandle(Arc::new(mesh))
     }
 
@@ -540,7 +545,18 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         bitmap_source: &dyn BitmapSource,
         scale: f32,
     ) -> ShapeHandle {
-        let mesh = self.register_shape_internal(shape, bitmap_source, scale);
+        let mesh = self.register_shape_internal(shape, bitmap_source, scale, false);
+        ShapeHandle(Arc::new(mesh))
+    }
+
+    #[instrument(level = "debug", skip_all)]
+    fn register_shape_with_thin_strokes(
+        &mut self,
+        shape: DistilledShape,
+        bitmap_source: &dyn BitmapSource,
+        scale: f32,
+    ) -> ShapeHandle {
+        let mesh = self.register_shape_internal(shape, bitmap_source, scale, true);
         ShapeHandle(Arc::new(mesh))
     }
 

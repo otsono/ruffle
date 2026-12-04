@@ -2,6 +2,7 @@ use crate::bitmap::BitmapSource;
 use crate::shape_utils::{DistilledShape, DrawCommand, DrawPath, GradientType};
 use indexmap::IndexSet;
 use lyon::path::Path;
+use lyon::path::iterator::PathIterator;
 use lyon::tessellation::{
     self, FillTessellator, FillVertex, StrokeTessellator, StrokeVertex, StrokeVertexConstructor,
     geometry_builder::{BuffersBuilder, FillVertexConstructor, VertexBuffers},
@@ -22,6 +23,10 @@ pub struct ShapeTessellator {
 
 const TESSELLATION_EPSILON: f32 = 0.0000001;
 
+/// How wide a stroke is drawn, in pixels on screen, below which Flash Player draws it as a
+/// line one pixel wide.
+pub const THIN_STROKE_LIMIT: f32 = 1.5;
+
 impl ShapeTessellator {
     pub fn new() -> Self {
         Self {
@@ -41,7 +46,7 @@ impl ShapeTessellator {
         shape: DistilledShape,
         bitmap_source: &dyn BitmapSource,
     ) -> Mesh {
-        self.tessellate_shape_with_scale(shape, bitmap_source, 1.0)
+        self.tessellate(shape, bitmap_source, 1.0, false)
     }
 
     #[instrument(level = "debug", skip_all)]
@@ -51,11 +56,54 @@ impl ShapeTessellator {
         bitmap_source: &dyn BitmapSource,
         scale: f32,
     ) -> Mesh {
+        self.tessellate(shape, bitmap_source, scale, false)
+    }
+
+    /// Like [`Self::tessellate_shape_with_scale`], but the strokes too thin to be drawn at their
+    /// own width at this scale are given as [`DrawType::ThinStrokes`], for a backend that can
+    /// draw those the way Flash Player does.
+    #[instrument(level = "debug", skip_all)]
+    pub fn tessellate_shape_with_thin_strokes(
+        &mut self,
+        shape: DistilledShape,
+        bitmap_source: &dyn BitmapSource,
+        scale: f32,
+    ) -> Mesh {
+        self.tessellate(shape, bitmap_source, scale, true)
+    }
+
+    fn tessellate(
+        &mut self,
+        shape: DistilledShape,
+        bitmap_source: &dyn BitmapSource,
+        scale: f32,
+        thin_strokes: bool,
+    ) -> Mesh {
         self.mesh = Vec::new();
         self.gradients = IndexSet::new();
         self.lyon_mesh = VertexBuffers::new();
 
         for path in shape.paths {
+            if thin_strokes
+                && let DrawPath::Stroke {
+                    style,
+                    commands,
+                    is_closed,
+                } = &path
+                && let swf::FillStyle::Color(color) = style.fill_style()
+                && style.width().to_pixels() as f32 * scale.abs() < THIN_STROKE_LIMIT
+            {
+                // What came before is drawn before, and what comes after starts afresh.
+                self.flush_draw(DrawType::Color);
+                self.is_stroke = false;
+                self.thin_stroke(
+                    &ruffle_path_to_lyon_path(commands, *is_closed),
+                    *color,
+                    scale,
+                );
+                continue;
+            }
+
             let (fill_style, lyon_path, next_is_stroke) = match &path {
                 DrawPath::Fill {
                     style,
@@ -247,6 +295,61 @@ impl ShapeTessellator {
         }
     }
 
+    /// Gives a stroke as its line segments, each a quad whose corners all carry both ends of
+    /// the segment: where the quad lies is worked out from where those ends fall on screen.
+    fn thin_stroke(&mut self, path: &Path, color: swf::Color, scale: f32) {
+        let scale = if scale.abs() > TESSELLATION_EPSILON {
+            scale.abs()
+        } else {
+            1.0
+        };
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let mut segment = |from: lyon::math::Point, to: lyon::math::Point| {
+            if from == to {
+                return;
+            }
+            let first = vertices.len() as u32;
+            for (from, to, side) in [
+                (from, to, 1.0),
+                (from, to, -1.0),
+                (to, from, 1.0),
+                (to, from, -1.0),
+            ] {
+                vertices.push(ThinStrokeVertex {
+                    from: [from.x, from.y],
+                    to: [to.x, to.y],
+                    side,
+                    color,
+                });
+            }
+            indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+        };
+        for event in path
+            .iter()
+            .flattened(StrokeOptions::DEFAULT_TOLERANCE / scale)
+        {
+            match event {
+                lyon::path::Event::Line { from, to } => segment(from, to),
+                lyon::path::Event::End {
+                    last,
+                    first,
+                    close: true,
+                } => segment(last, first),
+                _ => {}
+            }
+        }
+        if !indices.is_empty() {
+            self.mesh.push(Draw {
+                draw_type: DrawType::ThinStrokes(vertices),
+                vertices: Vec::new(),
+                indices,
+                // Strokes are left out of a mask.
+                mask_index_count: 0,
+            });
+        }
+    }
+
     fn flush_draw(&mut self, draw: DrawType) {
         if self.lyon_mesh.vertices.is_empty() || self.lyon_mesh.indices.len() < 3 {
             // Ignore degenerate fills
@@ -292,11 +395,27 @@ pub enum DrawType {
         gradient: usize,
     },
     Bitmap(Bitmap),
+    /// Line segments to be drawn one pixel wide. The draw's own `vertices` are empty; its
+    /// `indices` are into these.
+    ThinStrokes(Vec<ThinStrokeVertex>),
+}
+
+/// A corner of the quad drawn for one segment of a thin stroke.
+#[derive(Clone, Copy, Debug)]
+pub struct ThinStrokeVertex {
+    /// The end of the segment this corner is at.
+    pub from: [f32; 2],
+    /// The other end.
+    pub to: [f32; 2],
+    /// Which side of the segment the corner is on, facing from `from` to `to`: 1 or -1.
+    pub side: f32,
+    pub color: swf::Color,
 }
 
 impl DrawType {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::ThinStrokes(_) => "ThinStrokes",
             Self::Color => "Color",
             Self::Gradient { .. } => "Gradient",
             Self::Bitmap { .. } => "Bitmap",
