@@ -431,7 +431,9 @@ impl MainWindow {
                 player.render();
             }
         }
-        if player_needs_render || self.gui.needs_render() {
+        // Don't ask for redraws that will be skipped, or the event loop never sleeps.
+        // A redraw is requested when the window becomes visible again.
+        if (player_needs_render || self.gui.needs_render()) && !self.minimized && !self.occluded {
             self.gui.window().request_redraw();
         }
     }
