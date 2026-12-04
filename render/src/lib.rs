@@ -24,6 +24,8 @@ pub mod utils;
 pub mod commands;
 pub mod quality;
 #[cfg(feature = "tessellator")]
+pub mod snapped_stroke;
+#[cfg(feature = "tessellator")]
 pub mod tessellator;
 
 pub use pixel_bender;
