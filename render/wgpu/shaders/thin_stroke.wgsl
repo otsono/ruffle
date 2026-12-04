@@ -1,8 +1,8 @@
 /// Shader used for drawing strokes too thin to be drawn at their own width.
 ///
-/// Flash Player draws such a stroke one pixel wide, with flat ends and nothing at its corners.
-/// Where a segment of it is level or upright and more than three pixels long, the line is put
-/// on whole pixels instead of across two.
+/// Flash Player draws such a stroke one pixel thick, measured straight up or straight across,
+/// with flat ends. Where a segment of it is level or upright and more than three pixels long,
+/// the line is put on whole pixels instead of across two.
 
 // NOTE: The `common.wgsl` source is prepended to this before compilation.
 
@@ -45,10 +45,13 @@ fn main_vertex(in: VertexInput, @builtin(instance_index) instanceIndex: u32) -> 
         here.x = floor(here.x) + 0.5;
     }
 
+    // The line is a pixel thick measured straight up or straight across, whichever it runs
+    // less along, so a sloping one is thinner than a pixel across its own width.
     var across = vec2<f32>(0.0, 0.0);
-    let span = length(along);
-    if (span > 0.0) {
-        across = vec2<f32>(-along.y, along.x) / span;
+    if (reach.x >= reach.y) {
+        across.y = sign(along.x);
+    } else {
+        across.x = -sign(along.y);
     }
     let corner = here + across * 0.5 * in.side;
 
