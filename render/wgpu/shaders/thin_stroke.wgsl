@@ -1,18 +1,24 @@
 /// Shader used for drawing strokes too thin to be drawn at their own width.
 ///
-/// Flash Player draws such a stroke one pixel thick, measured straight up or straight across,
-/// with flat ends. Where a segment of it is level or upright and more than three pixels long,
-/// the line is put on whole pixels instead of across two.
+/// Flash Player draws each segment of such a stroke as a band about a pixel thick, whose
+/// corners are whole quarters of a pixel from the ends of the segment. Where a segment is level
+/// or upright and more than three pixels long, the band is put on whole pixels.
 
 // NOTE: The `common.wgsl` source is prepended to this before compilation.
 
 struct VertexInput {
-    /// The end of the segment this corner of its quad is at, and the other end.
+    /// The end of the segment this vertex is at, and the other end.
     @location(0) near: vec2<f32>,
     @location(1) far: vec2<f32>,
-    /// The side of the segment the corner is on.
+    /// The side of the segment a corner of its band is on.
     @location(2) side: f32,
     @location(3) color: vec4<f32>,
+    /// The point the stroke came to `near` from, for the corner there.
+    @location(4) before: vec2<f32>,
+    /// 0 for a corner of the band, 1 to 8 for the corners of the cap around `near`,
+    /// 9 to 14 for the two wedges that fill the corner at `near`. 16 more for a segment that
+    /// stands for a piece of a curve.
+    @location(5) part: f32,
 };
 
 struct VertexOutput {
@@ -27,33 +33,133 @@ fn quarter(point: vec2<f32>) -> vec2<f32> {
     return floor(point * 4.0 + 0.5) / 4.0;
 }
 
+/// Half the width of the band Flash Player draws along a segment that runs by `along`
+/// pixels, as a vector across it, in quarters of a pixel.
+///
+/// It is the segment's normal, two quarters long, with each part rounded to a whole quarter:
+/// straight up for a gentle slope, one across and two up for a steeper one, one of each near
+/// the diagonal. The direction is taken from the segment measured in half pixels, and a
+/// segment too short to have one gives nothing. A piece of a curve is much shorter than the
+/// pieces Flash Player cuts a curve into, so it goes by its own direction as it is.
+fn half_band(along: vec2<f32>, of_curve: bool) -> vec2<f32> {
+    let quarters = along * 4.0;
+    var halves = trunc((quarters + sign(quarters) * 0.01) / 2.0) * 2.0;
+    if (of_curve) {
+        halves = quarters;
+    }
+    let reach = length(halves);
+    if (reach == 0.0) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    let size = round(abs(vec2<f32>(halves.y, halves.x)) * 2.0 / reach);
+    var way = vec2<f32>(1.0, 1.0);
+    if (quarters.y > 0.005) {
+        way.x = -1.0;
+    }
+    if (quarters.x < -0.005) {
+        way.y = -1.0;
+    }
+    return size * way;
+}
+
 @vertex
 fn main_vertex(in: VertexInput, @builtin(instance_index) instanceIndex: u32) -> VertexOutput {
     let world = transforms[instanceIndex].world_matrix;
     // The world matrix gives pixels. A point is rounded before the object is moved into place,
-    // not after.
-    let origin = world * vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    // not after. Where samples are finer than a pixel, the move is rounded down to them.
+    var origin = world * vec4<f32>(0.0, 0.0, 0.0, 1.0);
     let placed = world * vec4<f32>(in.near, 0.0, 1.0);
-    var here = quarter(placed.xy - origin.xy) + origin.xy;
-    let there = quarter((world * vec4<f32>(in.far, 0.0, 1.0)).xy - origin.xy) + origin.xy;
+    let unmoved_here = quarter(placed.xy - origin.xy);
+    let unmoved_there = quarter((world * vec4<f32>(in.far, 0.0, 1.0)).xy - origin.xy);
+    if (common__globals.sample_grid.x > 0.0) {
+        origin = vec4<f32>(floor(origin.xy * 4.0 + 0.001) / 4.0, origin.z, origin.w);
+    }
+    var here = unmoved_here + origin.xy;
+    let there = unmoved_there + origin.xy;
 
     let along = there - here;
     let reach = abs(along);
-    if (reach.y == 0.0 && reach.x > 3.0) {
-        here.y = floor(here.y) + 0.5;
-    } else if (reach.x == 0.0 && reach.y > 3.0) {
-        here.x = floor(here.x) + 0.5;
+    var part = i32(round(in.part));
+    let of_curve = part >= 16;
+    if (of_curve) {
+        part -= 16;
     }
+    let level = reach.y == 0.0 && reach.x > 3.0;
+    let upright = reach.x == 0.0 && reach.y > 3.0;
+    var corner = here;
 
-    // The line is a pixel thick measured straight up or straight across, whichever it runs
-    // less along, so a sloping one is thinner than a pixel across its own width.
-    var across = vec2<f32>(0.0, 0.0);
-    if (reach.x >= reach.y) {
-        across.y = sign(along.x);
-    } else {
-        across.x = -sign(along.y);
+    if (common__globals.sample_grid.x > 0.0) {
+        let band = half_band(along, of_curve);
+        if (part == 0) {
+            // A level or upright segment of more than three pixels sits on whole pixels.
+            if (level) {
+                here.y = floor(here.y) + 0.5;
+            } else if (upright) {
+                here.x = floor(here.x) + 0.5;
+            }
+            corner = here + band * in.side / 4.0;
+        } else if (part <= 8) {
+            // Only a band that is neither straight nor diagonal has its ends rounded off,
+            // with a cap through the eight points its corners could be at.
+            let size = abs(band);
+            if (size.x != size.y && size.x != 0.0 && size.y != 0.0) {
+                var across = size;
+                if (((part - 1) & 3) == 0 || ((part - 1) & 3) == 3) {
+                    across = size.yx;
+                }
+                if (part >= 3 && part <= 6) {
+                    across.x = -across.x;
+                }
+                if (part >= 5) {
+                    across.y = -across.y;
+                }
+                corner = here + across / 4.0;
+            }
+        } else {
+            // The wedge between this band and the one of the segment before, on each side.
+            let behind = quarter((world * vec4<f32>(in.before, 0.0, 1.0)).xy - origin.xy) + origin.xy;
+            let band_before = half_band(here - behind, of_curve);
+            // Segments that were put on whole pixels meet without one.
+            let reach_before = abs(here - behind);
+            let on_whole_pixels = level
+                || upright
+                || (reach_before.y == 0.0 && reach_before.x > 3.0)
+                || (reach_before.x == 0.0 && reach_before.y > 3.0);
+            var sign_of_side = 1.0;
+            if (part >= 12) {
+                sign_of_side = -1.0;
+            }
+            let which = (part - 9) % 3;
+            if (on_whole_pixels) {
+                corner = here;
+            } else if (which == 1) {
+                corner = here + band_before * sign_of_side / 4.0;
+            } else if (which == 2) {
+                corner = here + band * sign_of_side / 4.0;
+            }
+        }
+        // A sample belongs to a shape that covers the top of its row, not the middle.
+        corner.y += 0.5 / common__globals.sample_grid.x;
+        // An edge that crosses a row exactly between two samples takes the one after it
+        // more often than not.
+        corner.x += 1.0 / 256.0;
+    } else if (part == 0) {
+        if (reach.y == 0.0 && reach.x > 3.0) {
+            here.y = floor(here.y) + 0.5;
+        } else if (reach.x == 0.0 && reach.y > 3.0) {
+            here.x = floor(here.x) + 0.5;
+        }
+
+        // Without samples finer than a pixel the band is a pixel thick measured straight up
+        // or straight across, whichever the segment runs less along.
+        var across = vec2<f32>(0.0, 0.0);
+        if (reach.x >= reach.y) {
+            across.y = sign(along.x);
+        } else {
+            across.x = -sign(along.y);
+        }
+        corner = here + across * 0.5 * in.side;
     }
-    let corner = here + across * 0.5 * in.side;
 
     let pos = common__globals.global_matrix * vec4<f32>(corner, placed.z, placed.w);
     let color = saturate(in.color * transforms[instanceIndex].mult_color + transforms[instanceIndex].add_color);

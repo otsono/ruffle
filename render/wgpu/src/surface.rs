@@ -35,6 +35,8 @@ pub struct Surface {
     sample_count: u32,
     pipelines: Arc<Pipelines>,
     format: wgpu::TextureFormat,
+    /// How many texels of this surface make up one pixel of what is drawn, along each axis.
+    supersample: u32,
 }
 
 impl Surface {
@@ -63,7 +65,19 @@ impl Surface {
             sample_count,
             pipelines,
             format: frame_buffer_format,
+            supersample: 1,
         }
+    }
+
+    /// Makes this surface take `factor` samples for each pixel along each axis, on a regular
+    /// grid, instead of multisampling. `width` and `height` are then in samples.
+    pub fn with_supersampling(mut self, descriptors: &Descriptors, factor: u32) -> Self {
+        if factor > 1 {
+            self.supersample = factor;
+            self.sample_count = 1;
+            self.pipelines = descriptors.pipelines(1, self.format);
+        }
+        self
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -117,12 +131,13 @@ impl Surface {
         nearest_layer: LayerRef<'encoder>,
         texture_pool: &'encoder mut TexturePool,
     ) -> CommandTarget {
-        let target = CommandTarget::new(
+        let target = CommandTarget::new_supersampled(
             descriptors,
             texture_pool,
             self.size,
             self.format,
             self.sample_count,
+            self.supersample,
             render_target_mode,
             draw_encoder,
         );
@@ -138,6 +153,7 @@ impl Surface {
             self.quality,
             target.width(),
             target.height(),
+            self.supersample,
             match nearest_layer {
                 LayerRef::Current => LayerRef::Parent(&target),
                 layer => layer,

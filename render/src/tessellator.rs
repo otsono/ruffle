@@ -305,37 +305,136 @@ impl ShapeTessellator {
         };
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
-        let mut segment = |from: lyon::math::Point, to: lyon::math::Point| {
-            if from == to {
-                return;
-            }
-            let first = vertices.len() as u32;
-            for (from, to, side) in [
-                (from, to, 1.0),
-                (from, to, -1.0),
-                (to, from, 1.0),
-                (to, from, -1.0),
-            ] {
+        let mut vertex_count = 0u32;
+        // The band along a segment, the caps at its ends, and the corner at its start if the
+        // stroke came there from `before`. Which of these Flash Player draws, and where,
+        // depends on where the segment falls on screen, so the shader places them all.
+        let mut segment = |before: Option<lyon::math::Point>,
+                           from: lyon::math::Point,
+                           to: lyon::math::Point,
+                           starts_stroke: bool,
+                           ends_stroke: bool,
+                           of_curve: bool| {
+            let of_curve = if of_curve { THIN_STROKE_OF_CURVE } else { 0.0 };
+            let mut vertex = |from: lyon::math::Point, to: lyon::math::Point, side, part: f32| {
+                let part = part + of_curve;
                 vertices.push(ThinStrokeVertex {
                     from: [from.x, from.y],
                     to: [to.x, to.y],
                     side,
                     color,
+                    before: before.map(|p| [p.x, p.y]).unwrap_or([from.x, from.y]),
+                    part,
                 });
-            }
+            };
+            let first = vertex_count;
+            vertex(from, to, 1.0, THIN_STROKE_BAND);
+            vertex(from, to, -1.0, THIN_STROKE_BAND);
+            vertex(to, from, 1.0, THIN_STROKE_BAND);
+            vertex(to, from, -1.0, THIN_STROKE_BAND);
             indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+            vertex_count += 4;
+            // Only the two ends of an open stroke have caps.
+            for (from, to, capped) in [(from, to, starts_stroke), (to, from, ends_stroke)] {
+                if !capped {
+                    continue;
+                }
+                let first = vertex_count;
+                for corner in 0..8 {
+                    vertex(from, to, 0.0, THIN_STROKE_CAP + corner as f32);
+                }
+                for corner in 1..7 {
+                    indices.extend([first, first + corner, first + corner + 1]);
+                }
+                vertex_count += 8;
+            }
+            if before.is_some() {
+                let first = vertex_count;
+                for corner in 0..6 {
+                    vertex(from, to, 0.0, THIN_STROKE_JOIN + corner as f32);
+                }
+                indices.extend([first, first + 1, first + 2, first + 3, first + 4, first + 5]);
+                vertex_count += 6;
+            }
         };
-        for event in path
-            .iter()
-            .flattened(StrokeOptions::DEFAULT_TOLERANCE / scale)
-        {
+        // The segments of the subpath being walked.
+        let mut run: Vec<(lyon::math::Point, lyon::math::Point, bool)> = Vec::new();
+        let mut finish = |run: &mut Vec<(lyon::math::Point, lyon::math::Point, bool)>,
+                          closed: bool| {
+            for (index, (from, to, of_curve)) in run.iter().enumerate() {
+                let before = if index > 0 {
+                    Some(run[index - 1].0)
+                } else if closed {
+                    run.last().map(|last| last.0)
+                } else {
+                    None
+                };
+                segment(
+                    before,
+                    *from,
+                    *to,
+                    !closed && index == 0,
+                    !closed && index + 1 == run.len(),
+                    *of_curve,
+                );
+            }
+            run.clear();
+        };
+        let tolerance = StrokeOptions::DEFAULT_TOLERANCE / scale;
+        for event in path.iter() {
             match event {
-                lyon::path::Event::Line { from, to } => segment(from, to),
-                lyon::path::Event::End {
-                    last,
-                    first,
-                    close: true,
-                } => segment(last, first),
+                lyon::path::Event::Line { from, to } => {
+                    if from != to {
+                        run.push((from, to, false));
+                    }
+                }
+                lyon::path::Event::Quadratic { from, ctrl, to } => {
+                    let mut last = from;
+                    lyon::geom::QuadraticBezierSegment { from, ctrl, to }.for_each_flattened(
+                        tolerance,
+                        &mut |line: &lyon::geom::LineSegment<f32>| {
+                            if last != line.to {
+                                run.push((last, line.to, true));
+                            }
+                            last = line.to;
+                        },
+                    );
+                }
+                lyon::path::Event::Cubic {
+                    from,
+                    ctrl1,
+                    ctrl2,
+                    to,
+                } => {
+                    let mut last = from;
+                    lyon::geom::CubicBezierSegment {
+                        from,
+                        ctrl1,
+                        ctrl2,
+                        to,
+                    }
+                    .for_each_flattened(
+                        tolerance,
+                        &mut |line: &lyon::geom::LineSegment<f32>| {
+                            if last != line.to {
+                                run.push((last, line.to, true));
+                            }
+                            last = line.to;
+                        },
+                    );
+                }
+                lyon::path::Event::End { last, first, close } => {
+                    if close && last != first {
+                        run.push((last, first, false));
+                    }
+                    let closed = close
+                        || run
+                            .first()
+                            .zip(run.last())
+                            .is_some_and(|(start, end)| start.0 == end.1);
+                    let closed = closed && run.len() > 1;
+                    finish(&mut run, closed);
+                }
                 _ => {}
             }
         }
@@ -410,7 +509,20 @@ pub struct ThinStrokeVertex {
     /// Which side of the segment the corner is on, facing from `from` to `to`: 1 or -1.
     pub side: f32,
     pub color: swf::Color,
+    /// The point the stroke came to `from` from, for the corner between the two segments.
+    pub before: [f32; 2],
+    /// What this vertex is part of, one of the `THIN_STROKE_*` values.
+    pub part: f32,
 }
+
+/// A corner of the band along a segment.
+pub const THIN_STROKE_BAND: f32 = 0.0;
+/// The first of the eight corners of the cap around `from`; the others follow it.
+pub const THIN_STROKE_CAP: f32 = 1.0;
+/// The first of the six corners of the two wedges that fill the corner at `from`.
+pub const THIN_STROKE_JOIN: f32 = 9.0;
+/// Added to the above for a segment that stands for a piece of a curve.
+pub const THIN_STROKE_OF_CURVE: f32 = 16.0;
 
 impl DrawType {
     pub fn name(&self) -> &'static str {

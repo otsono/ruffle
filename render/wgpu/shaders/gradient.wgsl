@@ -5,6 +5,10 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) mult_color: vec4<f32>,
     @location(2) add_color: vec4<f32>,
+    /// How many samples a pixel of the target holds along each axis, or zero.
+    @location(3) @interpolate(flat) sample_grid: f32,
+    /// Where the vertex is on the stage, before it is moved onto the samples.
+    @location(4) stage: vec2<f32>,
 };
 
 @group(1) @binding(0) var<uniform> transforms: array<common__Transforms, max_transforms>;
@@ -22,8 +26,9 @@ struct Gradient {
 
 @vertex
 fn main_vertex(in: common__VertexInputUv, @builtin(instance_index) instanceIndex: u32) -> VertexOutput {
-    let pos = common__globals.global_matrix * (transforms[instanceIndex].world_matrix * vec4<f32>(in.position.x, in.position.y, 0.0, 1.0));
-    return VertexOutput(pos, in.uv.xy / in.uv.z, transforms[instanceIndex].mult_color, transforms[instanceIndex].add_color);
+    let pos = common__to_clip_space(transforms[instanceIndex].world_matrix, vec4<f32>(in.position.x, in.position.y, 0.0, 1.0));
+    let stage = transforms[instanceIndex].world_matrix * vec4<f32>(in.position.x, in.position.y, 0.0, 1.0);
+    return VertexOutput(pos, in.uv.xy / in.uv.z, transforms[instanceIndex].mult_color, transforms[instanceIndex].add_color, common__globals.sample_grid.x, stage.xy);
 }
 
 fn find_t(uv: vec2<f32>) -> f32 {
@@ -46,7 +51,7 @@ fn find_t(uv: vec2<f32>) -> f32 {
 @fragment
 fn main_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Calculate normalized `t` position in gradient, [0.0, 1.0] being the bounds of the ratios.
-    var t: f32 = find_t(in.uv);
+    var t: f32 = find_t(common__uv_of_pixel(in.uv, in.stage, in.position, in.sample_grid));
 
     if (gradient.repeat == 1) {
         // Pad

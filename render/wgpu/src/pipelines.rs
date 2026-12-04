@@ -44,6 +44,8 @@ pub const VERTEX_BUFFERS_DESCRIPTION_THIN_STROKE: [Option<wgpu::VertexBufferLayo
             1 => Float32x2,
             2 => Float32,
             3 => Float32x4,
+            4 => Float32x2,
+            5 => Float32,
         ],
     })];
 

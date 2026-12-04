@@ -13,6 +13,9 @@ pub struct Globals {
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct GlobalsUniform {
     global_matrix: [[f32; 4]; 4],
+    /// How many samples a pixel holds along each axis when the target is
+    /// supersampled, in the first component; zero when it is not.
+    sample_grid: [f32; 4],
 }
 
 impl Globals {
@@ -21,6 +24,7 @@ impl Globals {
         layout: &wgpu::BindGroupLayout,
         viewport_width: u32,
         viewport_height: u32,
+        supersample: u32,
     ) -> Self {
         // TODO: Currently, only the fixed default (Default::default) PerspectiveProjection is globally used for all objects.
         // Should support .transform.perspectiveProjection of each display object.
@@ -70,7 +74,19 @@ impl Globals {
         let temp_label = create_debug_label!("Globals buffer");
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: temp_label.as_deref(),
-            contents: bytemuck::cast_slice(&[GlobalsUniform { global_matrix }]),
+            contents: bytemuck::cast_slice(&[GlobalsUniform {
+                global_matrix,
+                sample_grid: [
+                    if supersample > 1 {
+                        supersample as f32
+                    } else {
+                        0.0
+                    },
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+            }]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
 

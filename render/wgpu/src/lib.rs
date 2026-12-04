@@ -135,6 +135,8 @@ struct ThinStrokeVertex {
     to: [f32; 2],
     side: f32,
     color: [f32; 4],
+    before: [f32; 2],
+    part: f32,
 }
 
 impl From<ruffle_render::tessellator::ThinStrokeVertex> for ThinStrokeVertex {
@@ -149,6 +151,8 @@ impl From<ruffle_render::tessellator::ThinStrokeVertex> for ThinStrokeVertex {
                 f32::from(vertex.color.b) / 255.0,
                 f32::from(vertex.color.a) / 255.0,
             ],
+            before: vertex.before,
+            part: vertex.part,
         }
     }
 }

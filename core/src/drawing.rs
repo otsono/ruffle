@@ -5,12 +5,16 @@ use ruffle_render::commands::CommandHandler;
 use ruffle_render::shape_utils::{
     DistilledShape, DrawCommand, DrawPath, FillRule, cubic_curve_bounds, quadratic_curve_bounds,
 };
-use std::cell::OnceCell;
+use ruffle_render::tessellator::THIN_STROKE_LIMIT;
+use std::cell::{OnceCell, RefCell};
 use swf::{FillStyle, LineStyle, Point, Rectangle, Twips};
 
 #[derive(Clone, Debug)]
 pub struct Drawing {
     render_handle: OnceCell<ShapeHandle>,
+    /// The handle for drawing this with its thin strokes as Flash Player draws them into a
+    /// bitmap, and the scale it was made for.
+    thin_stroke_handle: RefCell<Option<(f32, ShapeHandle)>>,
     shape_bounds: Rectangle<Twips>,
     edge_bounds: Rectangle<Twips>,
     paths: Vec<DrawingPath>,
@@ -35,6 +39,7 @@ impl Drawing {
     pub fn new() -> Self {
         Self {
             render_handle: OnceCell::new(),
+            thin_stroke_handle: RefCell::new(None),
             shape_bounds: Default::default(),
             edge_bounds: Default::default(),
             paths: Vec::new(),
@@ -52,6 +57,7 @@ impl Drawing {
     pub fn from_swf_shape(shape: &swf::Shape) -> Self {
         let mut this = Self {
             render_handle: OnceCell::new(),
+            thin_stroke_handle: RefCell::new(None),
             shape_bounds: shape.shape_bounds,
             edge_bounds: shape.edge_bounds,
             paths: Vec::new(),
@@ -107,6 +113,7 @@ impl Drawing {
     fn mark_dirty(&mut self) {
         self.is_empty = false;
         self.render_handle.take();
+        self.thin_stroke_handle.take();
     }
 
     /// Set fill style and reset fill rule to default.
@@ -163,6 +170,7 @@ impl Drawing {
 
         // An empty drawing doesn't need to hold onto a `ShapeHandle`.
         self.render_handle.take();
+        self.thin_stroke_handle.take();
     }
 
     pub fn set_line_style(&mut self, style: Option<LineStyle>) {
@@ -245,7 +253,21 @@ impl Drawing {
             return None;
         }
 
-        let handle = self.render_handle.get_or_init(|| {
+        let handle = self
+            .render_handle
+            .get_or_init(|| self.register(renderer, None));
+
+        Some(handle.clone())
+    }
+
+    /// Registers this `Drawing` as a shape. With a scale, the strokes that are thin at that
+    /// scale are registered to be drawn as Flash Player draws them into a bitmap.
+    fn register(
+        &self,
+        renderer: &mut dyn RenderBackend,
+        thin_strokes_at: Option<f32>,
+    ) -> ShapeHandle {
+        {
             let mut paths = Vec::with_capacity(self.paths.len());
 
             for path in &self.paths {
@@ -311,17 +333,54 @@ impl Drawing {
                 edge_bounds: self.edge_bounds,
                 id: 0,
             };
-            renderer.register_shape(shape, self)
-        });
+            match thin_strokes_at {
+                Some(scale) => renderer.register_shape_with_thin_strokes(shape, self, scale),
+                None => renderer.register_shape(shape, self),
+            }
+        }
+    }
 
-        Some(handle.clone())
+    /// Whether any stroke of this `Drawing` is too thin at `scale` to be drawn at its own
+    /// width.
+    fn has_thin_strokes(&self, scale: f32) -> bool {
+        let lines = self.paths.iter().filter_map(|path| match path {
+            DrawingPath::Line(line) => Some(line),
+            DrawingPath::Fill(_) => None,
+        });
+        lines
+            .chain(&self.pending_lines)
+            .chain(&self.current_line)
+            .any(|line| line.style.width().to_pixels() as f32 * scale < THIN_STROKE_LIMIT)
     }
 
     pub fn render(&self, context: &mut RenderContext) {
+        if self.is_empty {
+            return;
+        }
+        let transform = context.transform_stack.transform();
+
+        if context.thin_strokes {
+            let matrix = &transform.matrix;
+            let scale_x = f32::abs(matrix.a + matrix.c);
+            let scale_y = f32::abs(matrix.b + matrix.d);
+            let scale = ((scale_x * scale_x + scale_y * scale_y) / 2.0).sqrt();
+            if self.has_thin_strokes(scale) {
+                let mut cached = self.thin_stroke_handle.borrow_mut();
+                let handle = match &*cached {
+                    Some((cached_scale, handle)) if *cached_scale == scale => handle.clone(),
+                    _ => {
+                        let handle = self.register(context.renderer, Some(scale));
+                        *cached = Some((scale, handle.clone()));
+                        handle
+                    }
+                };
+                context.commands.render_shape(handle, transform);
+                return;
+            }
+        }
+
         if let Some(handle) = self.register_or_replace(context.renderer) {
-            context
-                .commands
-                .render_shape(handle, context.transform_stack.transform());
+            context.commands.render_shape(handle, transform);
         }
     }
 

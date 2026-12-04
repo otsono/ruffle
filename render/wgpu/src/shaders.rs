@@ -16,6 +16,7 @@ pub struct Shaders {
     pub bitmap_shader: wgpu::ShaderModule,
     pub gradient_shader: wgpu::ShaderModule,
     pub copy_shader: wgpu::ShaderModule,
+    pub downsample_shader: wgpu::ShaderModule,
     pub alpha_mask_shader: wgpu::ShaderModule,
     pub blend_shaders: EnumMap<ComplexBlend, wgpu::ShaderModule>,
     pub color_matrix_filter: wgpu::ShaderModule,
@@ -50,6 +51,12 @@ impl Shaders {
             device,
             "copy.wgsl",
             include_str!("../shaders/copy.wgsl"),
+            max_transforms,
+        );
+        let downsample_shader = make_shader(
+            device,
+            "downsample.wgsl",
+            include_str!("../shaders/downsample.wgsl"),
             max_transforms,
         );
         let color_matrix_filter = make_filter_shader(
@@ -108,6 +115,7 @@ impl Shaders {
             bitmap_shader,
             gradient_shader,
             copy_shader,
+            downsample_shader,
             alpha_mask_shader,
             blend_shaders,
             color_matrix_filter,
