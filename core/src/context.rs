@@ -605,6 +605,10 @@ pub struct RenderContext<'a, 'gc> {
     /// Whether to use cacheAsBitmap, vs drawing everything explicitly
     pub use_bitmap_cache: bool,
 
+    /// Whether strokes are drawn like Flash Player draws them to a bitmap:
+    /// with their outline on quarters of a pixel.
+    pub snapped_strokes: bool,
+
     /// The current player's stage (including all loaded levels)
     pub stage: Stage<'gc>,
 
