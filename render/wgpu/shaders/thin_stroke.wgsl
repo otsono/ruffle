@@ -8,8 +8,8 @@
 
 struct VertexInput {
     /// The end of the segment this corner of its quad is at, and the other end.
-    @location(0) from: vec2<f32>,
-    @location(1) to: vec2<f32>,
+    @location(0) near: vec2<f32>,
+    @location(1) far: vec2<f32>,
     /// The side of the segment the corner is on.
     @location(2) side: f32,
     @location(3) color: vec4<f32>,
@@ -33,9 +33,9 @@ fn main_vertex(in: VertexInput, @builtin(instance_index) instanceIndex: u32) -> 
     // The world matrix gives pixels. A point is rounded before the object is moved into place,
     // not after.
     let origin = world * vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    let placed = world * vec4<f32>(in.from, 0.0, 1.0);
+    let placed = world * vec4<f32>(in.near, 0.0, 1.0);
     var here = quarter(placed.xy - origin.xy) + origin.xy;
-    let there = quarter((world * vec4<f32>(in.to, 0.0, 1.0)).xy - origin.xy) + origin.xy;
+    let there = quarter((world * vec4<f32>(in.far, 0.0, 1.0)).xy - origin.xy) + origin.xy;
 
     let along = there - here;
     let reach = abs(along);
@@ -46,9 +46,9 @@ fn main_vertex(in: VertexInput, @builtin(instance_index) instanceIndex: u32) -> 
     }
 
     var across = vec2<f32>(0.0, 0.0);
-    let length = length(along);
-    if (length > 0.0) {
-        across = vec2<f32>(-along.y, along.x) / length;
+    let span = length(along);
+    if (span > 0.0) {
+        across = vec2<f32>(-along.y, along.x) / span;
     }
     let corner = here + across * 0.5 * in.side;
 
