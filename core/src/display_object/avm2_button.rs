@@ -297,6 +297,20 @@ impl<'gc> Avm2Button<'gc> {
     }
 
     /// Get all the display objects representing button states.
+    /// Rig only: what `run_frame_scripts` would do here.
+    pub fn frame_script_work_rig(self) -> Option<String> {
+        let weird = self.0.weird_framescript_order.get();
+        if weird {
+            return Some("a button with its odd script order pending".to_string());
+        }
+        for state in self.all_state_children(false) {
+            if let Some(work) = crate::display_object::movie_clip::frame_script_work(state) {
+                return Some(format!("{work} < button"));
+            }
+        }
+        None
+    }
+
     fn all_state_children(
         &self,
         weird_order: bool,
