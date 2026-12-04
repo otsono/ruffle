@@ -223,6 +223,13 @@ pub struct UpdateContext<'gc> {
     /// If we are not doing frame processing, then this is `FramePhase::Enter`.
     pub frame_phase: &'gc mut FramePhase,
 
+    /// Whether a frame script may be waiting to run.
+    ///
+    /// A goto runs the frame scripts of the whole stage, and most of the time there
+    /// are none to run. This is set whenever a clip may have gotten a frame script
+    /// to run, so that a goto can skip walking the display list when it's unset.
+    pub frame_scripts_pending: &'gc mut bool,
+
     /// Manager of in-progress media streams.
     pub stream_manager: &'gc mut StreamManager<'gc>,
 
