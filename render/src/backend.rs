@@ -46,6 +46,17 @@ pub trait RenderBackend: Any {
         self.register_shape(shape, bitmap_source)
     }
 
+    /// Like [`Self::register_shape_with_scale`], but strokes are drawn like
+    /// Flash Player draws them to a bitmap, if the backend supports it.
+    fn register_shape_with_snapped_strokes(
+        &mut self,
+        shape: DistilledShape,
+        bitmap_source: &dyn BitmapSource,
+        scale: f32,
+    ) -> ShapeHandle {
+        self.register_shape_with_scale(shape, bitmap_source, scale)
+    }
+
     fn render_offscreen(
         &mut self,
         handle: BitmapHandle,

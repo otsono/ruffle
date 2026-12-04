@@ -2097,6 +2097,7 @@ impl Player {
                 ui: this.ui.deref(),
                 transform_stack: &mut this.transform_stack,
                 is_offscreen: false,
+                snapped_strokes: false,
                 use_bitmap_cache: true,
                 stage,
                 player_runtime: this.player_runtime,
