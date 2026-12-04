@@ -199,7 +199,29 @@ impl<'gc> Sockets<'gc> {
         }
     }
 
+    /// Sends what scripts have written to connected sockets without calling `flush()`.
+    ///
+    /// Flash Player does this by itself between frames, and content relies on it.
+    fn flush_pending_writes(&mut self) {
+        for socket in self.sockets.values() {
+            if !socket.connected.get() {
+                continue;
+            }
+
+            if let SocketKind::Avm2(target) = socket.target {
+                let data = std::mem::take(&mut *target.write_buffer());
+                if !data.is_empty()
+                    && let Err(e) = socket.sender.borrow().try_send(data)
+                {
+                    tracing::error!("Failed to send data to socket: {:?}", e);
+                }
+            }
+        }
+    }
+
     pub fn update_sockets(context: &mut UpdateContext<'gc>) {
+        context.sockets.flush_pending_writes();
+
         let mut actions = vec![];
 
         while let Ok(action) = context.sockets.receiver.try_recv() {
