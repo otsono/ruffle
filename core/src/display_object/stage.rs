@@ -874,6 +874,10 @@ impl<'gc> TDisplayObject<'gc> for Stage<'gc> {
         }
     }
 
+    fn is_frame_constructed(self) -> bool {
+        false
+    }
+
     fn object1(self) -> Option<Avm1Object<'gc>> {
         None
     }
