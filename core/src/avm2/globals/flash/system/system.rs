@@ -7,6 +7,7 @@ use crate::avm2::function::FunctionArgs;
 use crate::avm2::parameters::ParametersExt;
 use crate::avm2::value::Value;
 use crate::avm2_stub_method;
+use crate::player::PlayerRuntime;
 use ruffle_common::sandbox::SandboxType;
 
 /// Implements `flash.system.System.setClipboard` method
@@ -27,6 +28,20 @@ pub fn set_clipboard<'gc>(
         .context
         .ui
         .set_clipboard_content(new_content.to_string());
+
+    Ok(Value::Undefined)
+}
+
+/// Implements `flash.system.System.gc` method
+pub fn gc<'gc>(
+    activation: &mut Activation<'_, 'gc>,
+    _this: Value<'gc>,
+    _args: FunctionArgs<'_, 'gc>,
+) -> Result<Value<'gc>, Error<'gc>> {
+    // This does nothing in release versions of Flash Player.
+    if activation.context.avm2.player_runtime == PlayerRuntime::AIR {
+        *activation.context.needs_gc = true;
+    }
 
     Ok(Value::Undefined)
 }
