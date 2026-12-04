@@ -5179,6 +5179,10 @@ impl ClipEventHandler {
 
 /// `Some("panic")` or `Some("log")` when RUFFLE_CHECK_SKIPS asks for skipped walks to be verified.
 pub fn check_skips() -> Option<&'static str> {
+    // A web build has no environment to ask: it always checks, and reports to the console.
+    if cfg!(target_family = "wasm") {
+        return Some("log");
+    }
     static MODE: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| match std::env::var("RUFFLE_CHECK_SKIPS").as_deref() {
         Ok("log") => Some("log"),
@@ -5197,6 +5201,12 @@ pub fn report_skip_mismatch(what: &str, why: String) {
         "SKIP MISMATCH [{}] ({what}): {why}\n",
         std::thread::current().name().unwrap_or("?")
     );
+    if cfg!(target_family = "wasm") {
+        if n <= 200 || n % 1000 == 0 {
+            tracing::error!("{}", line.trim_end());
+        }
+        return;
+    }
     if let Ok(path) = std::env::var("RUFFLE_CHECK_LOG") {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new()
