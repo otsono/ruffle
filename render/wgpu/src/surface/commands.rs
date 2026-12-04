@@ -41,6 +41,7 @@ pub fn chunk_blends<'encoder, 'global: 'encoder>(
     quality: StageQuality,
     width: u32,
     height: u32,
+    supersample: u32,
     nearest_layer: LayerRef,
     texture_pool: &'encoder mut TexturePool,
 ) -> Vec<Chunk> {
@@ -53,6 +54,7 @@ pub fn chunk_blends<'encoder, 'global: 'encoder>(
         quality,
         width,
         height,
+        supersample,
         nearest_layer,
         texture_pool,
     )
@@ -64,6 +66,7 @@ struct WgpuCommandHandler<'encoder, 'global: 'encoder> {
     quality: StageQuality,
     width: u32,
     height: u32,
+    supersample: u32,
     nearest_layer: LayerRef<'encoder>,
     meshes: &'encoder Vec<Mesh>,
     staging_belt: &'encoder mut wgpu::util::StagingBelt,
@@ -90,6 +93,7 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
         quality: StageQuality,
         width: u32,
         height: u32,
+        supersample: u32,
         nearest_layer: LayerRef<'encoder>,
         texture_pool: &'encoder mut TexturePool,
     ) -> Self {
@@ -105,6 +109,7 @@ impl<'encoder, 'global: 'encoder> WgpuCommandHandler<'encoder, 'global> {
             quality,
             width,
             height,
+            supersample,
             nearest_layer,
             meshes,
             staging_belt,
@@ -212,7 +217,8 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
             self.width,
             self.height,
             wgpu::TextureFormat::Rgba8Unorm,
-        );
+        )
+        .with_supersampling(self.descriptors, self.supersample);
         let target_layer = if let RenderBlendMode::Builtin(BlendMode::Layer) = &blend_mode {
             LayerRef::Current
         } else {
@@ -248,7 +254,10 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
         match blend_type {
             BlendType::Trivial(blend_mode) => {
                 let transform = Transform {
-                    matrix: Matrix::scale(target.width() as f32, target.height() as f32),
+                    matrix: Matrix::scale(
+                        (target.width() / self.supersample) as f32,
+                        (target.height() / self.supersample) as f32,
+                    ),
                     tz: 0.0,
                     color_transform: Default::default(),
                     perspective_projection: None,
@@ -557,7 +566,8 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
             self.width,
             self.height,
             wgpu::TextureFormat::Rgba8Unorm,
-        );
+        )
+        .with_supersampling(self.descriptors, self.supersample);
 
         let maskee = surface.draw_commands(
             RenderTargetMode::FreshWithColor(wgpu::Color::TRANSPARENT),
@@ -571,7 +581,10 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
             self.texture_pool,
         );
         maskee.ensure_cleared(self.draw_encoder);
-        let matrix = Matrix::scale(maskee.width() as f32, maskee.height() as f32);
+        let matrix = Matrix::scale(
+            (maskee.width() / self.supersample) as f32,
+            (maskee.height() / self.supersample) as f32,
+        );
         let maskee = maskee.take_color_texture();
 
         let mask = surface.draw_commands(

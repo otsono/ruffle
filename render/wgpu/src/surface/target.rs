@@ -212,7 +212,36 @@ impl CommandTarget {
         render_target_mode: RenderTargetMode,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Self {
-        let globals = pool.get_globals(descriptors, size.width, size.height);
+        Self::new_supersampled(
+            descriptors,
+            pool,
+            size,
+            format,
+            sample_count,
+            1,
+            render_target_mode,
+            encoder,
+        )
+    }
+
+    /// Creates a target that holds `supersample` x `supersample` texels per drawn pixel.
+    #[expect(clippy::too_many_arguments)]
+    pub fn new_supersampled(
+        descriptors: &Descriptors,
+        pool: &mut TexturePool,
+        size: wgpu::Extent3d,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        supersample: u32,
+        render_target_mode: RenderTargetMode,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Self {
+        let globals = pool.get_globals(
+            descriptors,
+            size.width / supersample,
+            size.height / supersample,
+            supersample,
+        );
 
         let mut make_pooled_frame_buffer = || {
             FrameBuffer::new(

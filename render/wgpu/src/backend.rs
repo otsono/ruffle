@@ -8,7 +8,7 @@ use crate::surface::buffers::ChunkBuffers;
 use crate::surface::{LayerRef, Surface};
 use crate::target::{MaybeOwnedBuffer, TextureTarget};
 use crate::target::{RenderTargetFrame, TextureBufferInfo};
-use crate::utils::{BufferDimensions, run_copy_pipeline};
+use crate::utils::{BufferDimensions, run_copy_pipeline, run_downsample_pipeline};
 use crate::{
     Descriptors, Error, QueueSyncHandle, RenderTarget, SwapChainTarget, Texture, as_texture,
     format_list, get_backend_names,
@@ -816,27 +816,100 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             .get_next_texture()
             .expect("TextureTargetFrame.get_next_texture is infallible");
 
-        let surface = Surface::new(
-            &self.descriptors,
-            quality,
-            texture.texture.width(),
-            texture.texture.height(),
-            wgpu::TextureFormat::Rgba8Unorm,
-        );
-        surface.draw_commands_and_copy_to(
-            frame_output.view(),
-            RenderTargetMode::FreshWithTexture(target.get_texture()),
-            &self.descriptors,
-            &mut self.active_frame.staging_belt,
-            &mut self.chunk_buffers,
-            &mut self
+        // At "high" and "best" quality, Flash Player takes 4x4 samples of each
+        // pixel on a regular grid. MSAA can't do that, so we draw at four times
+        // the size and average the result down, if the texture limit allows.
+        const SUPERSAMPLE: u32 = 4;
+        let max_dimension = self.descriptors.limits.max_texture_dimension_2d;
+        let supersample = matches!(quality, StageQuality::High | StageQuality::Best)
+            && extent.width.saturating_mul(SUPERSAMPLE) <= max_dimension
+            && extent.height.saturating_mul(SUPERSAMPLE) <= max_dimension;
+
+        if supersample {
+            let format = wgpu::TextureFormat::Rgba8Unorm;
+            let samples_extent = wgpu::Extent3d {
+                width: extent.width * SUPERSAMPLE,
+                height: extent.height * SUPERSAMPLE,
+                depth_or_array_layers: 1,
+            };
+            // Start from the current contents of the bitmap.
+            let samples = self
+                .descriptors
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: create_debug_label!("Supersampled bitmap").as_deref(),
+                    size: samples_extent,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    view_formats: &[format],
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                });
+            run_downsample_pipeline(
+                &self.descriptors,
+                format,
+                &samples.create_view(&Default::default()),
+                &texture.texture.create_view(&Default::default()),
+                true,
+                &mut self.active_frame.command_encoder,
+            );
+
+            let surface = Surface::new(
+                &self.descriptors,
+                quality,
+                samples_extent.width,
+                samples_extent.height,
+                format,
+            )
+            .with_supersampling(&self.descriptors, SUPERSAMPLE);
+            let mut encoder = self
                 .profiler
-                .scope("Offscreen commands", &mut self.active_frame.command_encoder),
-            &self.meshes,
-            commands,
-            LayerRef::Current,
-            &mut self.offscreen_texture_pool,
-        );
+                .scope("Offscreen commands", &mut self.active_frame.command_encoder);
+            let drawn = surface.draw_commands(
+                RenderTargetMode::FreshWithTexture(samples),
+                &self.descriptors,
+                &self.meshes,
+                commands,
+                &mut self.active_frame.staging_belt,
+                &mut self.chunk_buffers,
+                &mut encoder,
+                LayerRef::Current,
+                &mut self.offscreen_texture_pool,
+            );
+            run_downsample_pipeline(
+                &self.descriptors,
+                format,
+                frame_output.view(),
+                drawn.color_view(),
+                false,
+                &mut encoder,
+            );
+        } else {
+            let surface = Surface::new(
+                &self.descriptors,
+                quality,
+                texture.texture.width(),
+                texture.texture.height(),
+                wgpu::TextureFormat::Rgba8Unorm,
+            );
+            surface.draw_commands_and_copy_to(
+                frame_output.view(),
+                RenderTargetMode::FreshWithTexture(target.get_texture()),
+                &self.descriptors,
+                &mut self.active_frame.staging_belt,
+                &mut self.chunk_buffers,
+                &mut self
+                    .profiler
+                    .scope("Offscreen commands", &mut self.active_frame.command_encoder),
+                &self.meshes,
+                commands,
+                LayerRef::Current,
+                &mut self.offscreen_texture_pool,
+            );
+        }
 
         self.active_frame.maybe_flush(&self.descriptors);
         Some(self.make_queue_sync_handle(target, None, handle, bounds))
