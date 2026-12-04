@@ -5,12 +5,14 @@ use ruffle_render::commands::CommandHandler;
 use ruffle_render::shape_utils::{
     DistilledShape, DrawCommand, DrawPath, FillRule, cubic_curve_bounds, quadratic_curve_bounds,
 };
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use swf::{FillStyle, LineStyle, Point, Rectangle, Twips};
 
 #[derive(Clone, Debug)]
 pub struct Drawing {
     render_handle: OnceCell<ShapeHandle>,
+    /// The handle for rendering this with snapped strokes, and the scale it was made for.
+    snapped_strokes_handle: RefCell<Option<(f32, ShapeHandle)>>,
     shape_bounds: Rectangle<Twips>,
     edge_bounds: Rectangle<Twips>,
     paths: Vec<DrawingPath>,
@@ -35,6 +37,7 @@ impl Drawing {
     pub fn new() -> Self {
         Self {
             render_handle: OnceCell::new(),
+            snapped_strokes_handle: RefCell::new(None),
             shape_bounds: Default::default(),
             edge_bounds: Default::default(),
             paths: Vec::new(),
@@ -52,6 +55,7 @@ impl Drawing {
     pub fn from_swf_shape(shape: &swf::Shape) -> Self {
         let mut this = Self {
             render_handle: OnceCell::new(),
+            snapped_strokes_handle: RefCell::new(None),
             shape_bounds: shape.shape_bounds,
             edge_bounds: shape.edge_bounds,
             paths: Vec::new(),
@@ -107,6 +111,7 @@ impl Drawing {
     fn mark_dirty(&mut self) {
         self.is_empty = false;
         self.render_handle.take();
+        self.snapped_strokes_handle.take();
     }
 
     /// Set fill style and reset fill rule to default.
@@ -163,6 +168,7 @@ impl Drawing {
 
         // An empty drawing doesn't need to hold onto a `ShapeHandle`.
         self.render_handle.take();
+        self.snapped_strokes_handle.take();
     }
 
     pub fn set_line_style(&mut self, style: Option<LineStyle>) {
@@ -245,7 +251,20 @@ impl Drawing {
             return None;
         }
 
-        let handle = self.render_handle.get_or_init(|| {
+        let handle = self
+            .render_handle
+            .get_or_init(|| self.register(renderer, None));
+
+        Some(handle.clone())
+    }
+
+    /// Registers this `Drawing` as a shape, with snapped strokes if a scale is given.
+    fn register(
+        &self,
+        renderer: &mut dyn RenderBackend,
+        snapped_strokes_scale: Option<f32>,
+    ) -> ShapeHandle {
+        {
             let mut paths = Vec::with_capacity(self.paths.len());
 
             for path in &self.paths {
@@ -311,18 +330,41 @@ impl Drawing {
                 edge_bounds: self.edge_bounds,
                 id: 0,
             };
-            renderer.register_shape(shape, self)
-        });
-
-        Some(handle.clone())
+            match snapped_strokes_scale {
+                Some(scale) => renderer.register_shape_with_snapped_strokes(shape, self, scale),
+                None => renderer.register_shape(shape, self),
+            }
+        }
     }
 
     pub fn render(&self, context: &mut RenderContext) {
-        if let Some(handle) = self.register_or_replace(context.renderer) {
-            context
-                .commands
-                .render_shape(handle, context.transform_stack.transform());
+        if self.is_empty {
+            return;
         }
+        let transform = context.transform_stack.transform();
+
+        let handle = if context.snapped_strokes {
+            // Snapped strokes depend on the scale that they're drawn at.
+            let matrix = &transform.matrix;
+            let scale_x = f32::abs(matrix.a + matrix.c);
+            let scale_y = f32::abs(matrix.b + matrix.d);
+            let scale = ((scale_x * scale_x + scale_y * scale_y) / 2.0).sqrt();
+
+            let mut cached = self.snapped_strokes_handle.borrow_mut();
+            match &*cached {
+                Some((cached_scale, handle)) if *cached_scale == scale => handle.clone(),
+                _ => {
+                    let handle = self.register(context.renderer, Some(scale));
+                    *cached = Some((scale, handle.clone()));
+                    handle
+                }
+            }
+        } else {
+            self.render_handle
+                .get_or_init(|| self.register(context.renderer, None))
+                .clone()
+        };
+        context.commands.render_shape(handle, transform);
     }
 
     pub fn self_bounds(&self, include_strokes: bool) -> Rectangle<Twips> {
