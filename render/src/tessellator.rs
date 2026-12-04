@@ -23,9 +23,9 @@ pub struct ShapeTessellator {
 
 const TESSELLATION_EPSILON: f32 = 0.0000001;
 
-/// How wide a stroke is drawn, in pixels on screen, below which Flash Player draws it as a
-/// line one pixel wide.
-pub const THIN_STROKE_LIMIT: f32 = 1.5;
+/// How wide a stroke is drawn, in pixels on screen, below which it is drawn the way Flash
+/// Player draws strokes into a bitmap. Strokes of every width are.
+pub const THIN_STROKE_LIMIT: f32 = f32::INFINITY;
 
 impl ShapeTessellator {
     pub fn new() -> Self {
@@ -91,15 +91,20 @@ impl ShapeTessellator {
                     is_closed,
                 } = &path
                 && let swf::FillStyle::Color(color) = style.fill_style()
-                && style.width().to_pixels() as f32 * scale.abs() < THIN_STROKE_LIMIT
             {
                 // What came before is drawn before, and what comes after starts afresh.
                 self.flush_draw(DrawType::Color);
                 self.is_stroke = false;
+                // Flash Player draws a stroke a whole number of half pixels wide, and at least
+                // one pixel. This is half of that, in quarters of a pixel.
+                let width = (style.width().to_pixels() as f32 * scale.abs() * 2.0)
+                    .round_ties_even()
+                    .max(2.0);
                 self.thin_stroke(
                     &ruffle_path_to_lyon_path(commands, *is_closed),
                     *color,
                     scale,
+                    width,
                 );
                 continue;
             }
@@ -297,7 +302,7 @@ impl ShapeTessellator {
 
     /// Gives a stroke as its line segments, each a quad whose corners all carry both ends of
     /// the segment: where the quad lies is worked out from where those ends fall on screen.
-    fn thin_stroke(&mut self, path: &Path, color: swf::Color, scale: f32) {
+    fn thin_stroke(&mut self, path: &Path, color: swf::Color, scale: f32, width: f32) {
         let scale = if scale.abs() > TESSELLATION_EPSILON {
             scale.abs()
         } else {
@@ -325,6 +330,7 @@ impl ShapeTessellator {
                     color,
                     before: before.map(|p| [p.x, p.y]).unwrap_or([from.x, from.y]),
                     part,
+                    width,
                 });
             };
             let first = vertex_count;
@@ -334,21 +340,24 @@ impl ShapeTessellator {
             vertex(to, from, -1.0, THIN_STROKE_BAND);
             indices.extend([first, first + 1, first + 2, first, first + 2, first + 3]);
             vertex_count += 4;
-            // Only the two ends of an open stroke have caps.
-            for (from, to, capped) in [(from, to, starts_stroke), (to, from, ends_stroke)] {
-                if !capped {
+            // A stroke one pixel wide has caps at the two ends of an open stroke only, and its
+            // corners are filled with wedges. A wider one is round wherever a segment ends.
+            let wide = width > 2.0;
+            for (from, to, rounded) in [(from, to, starts_stroke || wide), (to, from, ends_stroke)]
+            {
+                if !rounded {
                     continue;
                 }
                 let first = vertex_count;
-                for corner in 0..8 {
+                for corner in 0..16 {
                     vertex(from, to, 0.0, THIN_STROKE_CAP + corner as f32);
                 }
-                for corner in 1..7 {
+                for corner in 1..15 {
                     indices.extend([first, first + corner, first + corner + 1]);
                 }
-                vertex_count += 8;
+                vertex_count += 16;
             }
-            if before.is_some() {
+            if before.is_some() && !wide {
                 let first = vertex_count;
                 for corner in 0..6 {
                     vertex(from, to, 0.0, THIN_STROKE_JOIN + corner as f32);
@@ -513,16 +522,18 @@ pub struct ThinStrokeVertex {
     pub before: [f32; 2],
     /// What this vertex is part of, one of the `THIN_STROKE_*` values.
     pub part: f32,
+    /// Half of how wide the stroke is drawn, in quarters of a pixel.
+    pub width: f32,
 }
 
 /// A corner of the band along a segment.
 pub const THIN_STROKE_BAND: f32 = 0.0;
-/// The first of the eight corners of the cap around `from`; the others follow it.
+/// The first of the sixteen corners of the cap around `from`; the others follow it.
 pub const THIN_STROKE_CAP: f32 = 1.0;
 /// The first of the six corners of the two wedges that fill the corner at `from`.
-pub const THIN_STROKE_JOIN: f32 = 9.0;
+pub const THIN_STROKE_JOIN: f32 = 17.0;
 /// Added to the above for a segment that stands for a piece of a curve.
-pub const THIN_STROKE_OF_CURVE: f32 = 16.0;
+pub const THIN_STROKE_OF_CURVE: f32 = 32.0;
 
 impl DrawType {
     pub fn name(&self) -> &'static str {

@@ -15,10 +15,12 @@ struct VertexInput {
     @location(3) color: vec4<f32>,
     /// The point the stroke came to `near` from, for the corner there.
     @location(4) before: vec2<f32>,
-    /// 0 for a corner of the band, 1 to 8 for the corners of the cap around `near`,
-    /// 9 to 14 for the two wedges that fill the corner at `near`. 16 more for a segment that
+    /// 0 for a corner of the band, 1 to 16 for the corners of the cap around `near`,
+    /// 17 to 22 for the two wedges that fill the corner at `near`. 32 more for a segment that
     /// stands for a piece of a curve.
     @location(5) part: f32,
+    /// Half of how wide the stroke is drawn, in quarters of a pixel: 2 for one pixel.
+    @location(6) width: f32,
 };
 
 struct VertexOutput {
@@ -41,7 +43,7 @@ fn quarter(point: vec2<f32>) -> vec2<f32> {
 /// the diagonal. The direction is taken from the segment measured in half pixels, and a
 /// segment too short to have one gives nothing. A piece of a curve is much shorter than the
 /// pieces Flash Player cuts a curve into, so it goes by its own direction as it is.
-fn half_band(along: vec2<f32>, of_curve: bool) -> vec2<f32> {
+fn half_band(along: vec2<f32>, of_curve: bool, width: f32) -> vec2<f32> {
     let quarters = along * 4.0;
     var halves = trunc((quarters + sign(quarters) * 0.01) / 2.0) * 2.0;
     if (of_curve) {
@@ -51,7 +53,7 @@ fn half_band(along: vec2<f32>, of_curve: bool) -> vec2<f32> {
     if (reach == 0.0) {
         return vec2<f32>(0.0, 0.0);
     }
-    let size = round(abs(vec2<f32>(halves.y, halves.x)) * 2.0 / reach);
+    let size = round(abs(vec2<f32>(halves.y, halves.x)) * width / reach);
     var way = vec2<f32>(1.0, 1.0);
     if (quarters.y > 0.005) {
         way.x = -1.0;
@@ -80,37 +82,55 @@ fn main_vertex(in: VertexInput, @builtin(instance_index) instanceIndex: u32) -> 
     let along = there - here;
     let reach = abs(along);
     var part = i32(round(in.part));
-    let of_curve = part >= 16;
+    let of_curve = part >= 32;
     if (of_curve) {
-        part -= 16;
+        part -= 32;
     }
+    let width = max(round(in.width), 2.0);
     let level = reach.y == 0.0 && reach.x > 3.0;
     let upright = reach.x == 0.0 && reach.y > 3.0;
     var corner = here;
 
-    if (common__globals.sample_grid.x > 0.0) {
-        let band = half_band(along, of_curve);
-        if (part == 0) {
-            // A level or upright segment of more than three pixels sits on whole pixels.
-            if (level) {
-                here.y = floor(here.y) + 0.5;
-            } else if (upright) {
-                here.x = floor(here.x) + 0.5;
+    let fine = common__globals.sample_grid.x > 0.0;
+    if (fine || width > 2.0) {
+        let band = half_band(along, of_curve, width);
+        if (part <= 16) {
+            // A level or upright segment of more than three pixels sits on whole pixels, if
+            // it is one, two or three pixels wide: its middle between two rows if it is two
+            // wide, in the middle of a row otherwise.
+            if (width == 2.0 || width == 4.0 || width == 6.0) {
+                var middle = 0.5;
+                if (width == 4.0) {
+                    middle = 0.0;
+                }
+                if (level) {
+                    here.y = floor(here.y + 0.5 - middle) + middle;
+                } else if (upright) {
+                    here.x = floor(here.x + 0.5 - middle) + middle;
+                }
             }
+        }
+        if (part == 0) {
             corner = here + band * in.side / 4.0;
-        } else if (part <= 8) {
-            // Only a band that is neither straight nor diagonal has its ends rounded off,
-            // with a cap through the eight points its corners could be at.
+        } else if (part <= 16) {
             let size = abs(band);
-            if (size.x != size.y && size.x != 0.0 && size.y != 0.0) {
+            if (width > 2.0) {
+                // A wide stroke is round wherever a segment ends.
+                let turn = f32(part - 1) * 0.39269908;
+                corner = here + round(vec2<f32>(cos(turn), sin(turn)) * width) / 4.0;
+            } else if (size.x != size.y && size.x != 0.0 && size.y != 0.0) {
+                // Of the bands one pixel wide, only one that is neither straight nor diagonal
+                // has its ends rounded off, with a cap through the eight points its corners
+                // could be at.
+                let eighth = (part - 1) / 2;
                 var across = size;
-                if (((part - 1) & 3) == 0 || ((part - 1) & 3) == 3) {
+                if ((eighth & 3) == 0 || (eighth & 3) == 3) {
                     across = size.yx;
                 }
-                if (part >= 3 && part <= 6) {
+                if (eighth >= 2 && eighth <= 5) {
                     across.x = -across.x;
                 }
-                if (part >= 5) {
+                if (eighth >= 4) {
                     across.y = -across.y;
                 }
                 corner = here + across / 4.0;
@@ -118,7 +138,7 @@ fn main_vertex(in: VertexInput, @builtin(instance_index) instanceIndex: u32) -> 
         } else {
             // The wedge between this band and the one of the segment before, on each side.
             let behind = quarter((world * vec4<f32>(in.before, 0.0, 1.0)).xy - origin.xy) + origin.xy;
-            let band_before = half_band(here - behind, of_curve);
+            let band_before = half_band(here - behind, of_curve, width);
             // Segments that were put on whole pixels meet without one.
             let reach_before = abs(here - behind);
             let on_whole_pixels = level
@@ -126,10 +146,10 @@ fn main_vertex(in: VertexInput, @builtin(instance_index) instanceIndex: u32) -> 
                 || (reach_before.y == 0.0 && reach_before.x > 3.0)
                 || (reach_before.x == 0.0 && reach_before.y > 3.0);
             var sign_of_side = 1.0;
-            if (part >= 12) {
+            if (part >= 20) {
                 sign_of_side = -1.0;
             }
-            let which = (part - 9) % 3;
+            let which = (part - 17) % 3;
             if (on_whole_pixels) {
                 corner = here;
             } else if (which == 1) {
@@ -138,11 +158,13 @@ fn main_vertex(in: VertexInput, @builtin(instance_index) instanceIndex: u32) -> 
                 corner = here + band * sign_of_side / 4.0;
             }
         }
-        // A sample belongs to a shape that covers the top of its row, not the middle.
-        corner.y += 0.5 / common__globals.sample_grid.x;
-        // An edge that crosses a row exactly between two samples takes the one after it
-        // more often than not.
-        corner.x += 1.0 / 256.0;
+        if (fine) {
+            // A sample belongs to a shape that covers the top of its row, not the middle.
+            corner.y += 0.5 / common__globals.sample_grid.x;
+            // An edge that crosses a row exactly between two samples takes the one after it
+            // more often than not.
+            corner.x += 1.0 / 256.0;
+        }
     } else if (part == 0) {
         if (reach.y == 0.0 && reach.x > 3.0) {
             here.y = floor(here.y) + 0.5;

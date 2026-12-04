@@ -1471,7 +1471,13 @@ pub fn draw<'gc>(
         }
     }
 
-    let mut transform_stack = ruffle_render::transform::TransformStack::new();
+    // At these qualities the bitmap holds samples finer than a pixel, and Flash Player
+    // places objects on them.
+    let mut transform_stack = if matches!(quality, StageQuality::High | StageQuality::Best) {
+        ruffle_render::transform::TransformStack::for_bitmap_draw()
+    } else {
+        ruffle_render::transform::TransformStack::new()
+    };
     transform_stack.push(&transform);
 
     let mut cache_draws = vec![];
