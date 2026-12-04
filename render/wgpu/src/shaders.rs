@@ -6,6 +6,7 @@ use ruffle_render::shader_source::SHADER_FILTER_COMMON;
 #[derive(Debug)]
 pub struct Shaders {
     pub color_shader: wgpu::ShaderModule,
+    pub thin_stroke_shader: wgpu::ShaderModule,
     /// This has a pipeline-overridable `bool` constant, `late_saturate`,
     /// with a default of `false`. It switches to performing saturation
     /// after re-multiplying the alpha, rather than before. This is used
@@ -31,6 +32,12 @@ impl Shaders {
             device,
             "color.wgsl",
             include_str!("../shaders/color.wgsl"),
+            max_transforms,
+        );
+        let thin_stroke_shader = make_shader(
+            device,
+            "thin_stroke.wgsl",
+            include_str!("../shaders/thin_stroke.wgsl"),
             max_transforms,
         );
         let bitmap_shader = make_shader(
@@ -97,6 +104,7 @@ impl Shaders {
 
         Self {
             color_shader,
+            thin_stroke_shader,
             bitmap_shader,
             gradient_shader,
             copy_shader,
