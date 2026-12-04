@@ -130,7 +130,7 @@ impl<'gc> Graphic<'gc> {
     fn get_or_retessellate_handle(
         self,
         context: &mut RenderContext<'_, 'gc>,
-        current_scale: f32,
+        current_scale: (f32, f32),
     ) -> ShapeHandle {
         // Since graphics are created from a shared shape, we may be able to reuse a
         // cached tessellation from another instance at a similar scale.
@@ -149,16 +149,17 @@ impl<'gc> Graphic<'gc> {
             .library
             .library_for_movie(shared.movie)
             .expect("Graphic's movie has a library");
-        let new_handle = context.renderer.register_shape_with_scale(
+        let new_handle = context.renderer.register_shape_with_scales(
             (&shared.shape).into(),
             &MovieLibrarySource { library },
-            current_scale,
+            current_scale.0,
+            current_scale.1,
         );
 
         {
             let mut cache = shared.scaled_handle.borrow_mut();
             tracing::debug!(
-                "Graphic id={} retessellated: new_scale={:.2}, cache_size={}",
+                "Graphic id={} retessellated: new_scale={:.2?}, cache_size={}",
                 shared.id,
                 current_scale,
                 cache.len()
@@ -254,9 +255,10 @@ impl<'gc> TDisplayObject<'gc> for Graphic<'gc> {
             // Calculate the current scale from the transform, to determine if
             // we can reuse a cached tessellation or need to retessellate.
             let matrix = &transform.matrix;
-            let scale_x = f32::abs(matrix.a + matrix.c);
-            let scale_y = f32::abs(matrix.b + matrix.d);
-            let current_scale = ((scale_x * scale_x + scale_y * scale_y) / 2.0).sqrt();
+            let current_scale = (
+                f32::hypot(matrix.a, matrix.b),
+                f32::hypot(matrix.c, matrix.d),
+            );
 
             let handle = self.get_or_retessellate_handle(context, current_scale);
 

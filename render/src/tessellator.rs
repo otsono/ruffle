@@ -51,6 +51,20 @@ impl ShapeTessellator {
         bitmap_source: &dyn BitmapSource,
         scale: f32,
     ) -> Mesh {
+        self.tessellate_shape_with_scales(shape, bitmap_source, scale, scale)
+    }
+
+    #[instrument(level = "debug", skip_all)]
+    pub fn tessellate_shape_with_scales(
+        &mut self,
+        shape: DistilledShape,
+        bitmap_source: &dyn BitmapSource,
+        scale_x: f32,
+        scale_y: f32,
+    ) -> Mesh {
+        let scale_x = if scale_x.abs() > TESSELLATION_EPSILON { scale_x.abs() } else { 1.0 };
+        let scale_y = if scale_y.abs() > TESSELLATION_EPSILON { scale_y.abs() } else { 1.0 };
+        let scale = scale_x.max(scale_y);
         self.mesh = Vec::new();
         self.gradients = IndexSet::new();
         self.lyon_mesh = VertexBuffers::new();
@@ -68,7 +82,11 @@ impl ShapeTessellator {
                     is_closed,
                 } => (
                     style.fill_style(),
-                    ruffle_path_to_lyon_path(commands, *is_closed),
+                    // A stroke is as thick across as it is along, whatever the shape is scaled
+                    // by on each axis, so its outline is built in the scaled space and its
+                    // vertices are mapped back afterwards.
+                    ruffle_path_to_lyon_path(commands, *is_closed)
+                        .transformed(&lyon::math::Transform::scale(scale_x, scale_y)),
                     true,
                 ),
             };
@@ -160,8 +178,9 @@ impl ShapeTessellator {
             }
             self.is_stroke = next_is_stroke;
 
+            let unscale = if next_is_stroke { (1.0 / scale_x, 1.0 / scale_y) } else { (1.0, 1.0) };
             let mut buffers_builder =
-                BuffersBuilder::new(&mut self.lyon_mesh, RuffleVertexCtor { color });
+                BuffersBuilder::new(&mut self.lyon_mesh, RuffleVertexCtor { color, unscale });
             let result = match path {
                 DrawPath::Fill { winding_rule, .. } => {
                     // Larger scales require more precise tessellation to avoid artifacts
@@ -177,16 +196,10 @@ impl ShapeTessellator {
                 DrawPath::Stroke { style, .. } => {
                     // This calculation ensures that hairline strokes are rendered with
                     // a minimum width of 1 pixel, while still allowing for proper scaling
-                    let width = style.width().to_pixels() as f32;
-                    let min_screen_width = if f32::abs(scale) > TESSELLATION_EPSILON {
-                        1.0 / scale
-                    } else {
-                        1.0
-                    };
-                    let width = width.max(min_screen_width);
-
-                    // Larger scales require more precise tessellation to avoid artifacts
-                    let tolerance = StrokeOptions::DEFAULT_TOLERANCE / scale;
+                    // The path is already in the scaled space, so the width is in pixels there.
+                    let width = style.width().to_pixels() as f32 * (scale_x + scale_y) * 0.5;
+                    let width = width.max(1.0);
+                    let tolerance = StrokeOptions::DEFAULT_TOLERANCE;
                     let mut stroke_options = StrokeOptions::default()
                         .with_line_width(width)
                         .with_tolerance(tolerance)
@@ -450,13 +463,15 @@ fn swf_gradient_to_uniforms(
 
 struct RuffleVertexCtor {
     color: swf::Color,
+    /// What a vertex is multiplied by on each axis on its way out.
+    unscale: (f32, f32),
 }
 
 impl FillVertexConstructor<Vertex> for RuffleVertexCtor {
     fn new_vertex(&mut self, vertex: FillVertex) -> Vertex {
         Vertex {
-            x: vertex.position().x,
-            y: vertex.position().y,
+            x: vertex.position().x * self.unscale.0,
+            y: vertex.position().y * self.unscale.1,
             color: self.color,
         }
     }
@@ -465,8 +480,8 @@ impl FillVertexConstructor<Vertex> for RuffleVertexCtor {
 impl StrokeVertexConstructor<Vertex> for RuffleVertexCtor {
     fn new_vertex(&mut self, vertex: StrokeVertex) -> Vertex {
         Vertex {
-            x: vertex.position().x,
-            y: vertex.position().y,
+            x: vertex.position().x * self.unscale.0,
+            y: vertex.position().y * self.unscale.1,
             color: self.color,
         }
     }
