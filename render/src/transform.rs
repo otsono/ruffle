@@ -1,6 +1,6 @@
 use crate::matrix::Matrix;
 use crate::perspective_projection::PerspectiveProjection;
-use swf::ColorTransform;
+use swf::{ColorTransform, Twips};
 
 /// Represents the transform for a DisplayObject.
 /// This includes both the transformation matrix and the color transform.
@@ -12,19 +12,56 @@ pub struct Transform {
     pub perspective_projection: Option<PerspectiveProjection>,
 }
 
-pub struct TransformStack(Vec<Transform>);
+pub struct TransformStack {
+    stack: Vec<Transform>,
+
+    /// Whether translations are rounded as Flash Player rounds them when drawing to a bitmap.
+    round_translations: bool,
+}
+
+/// The precision of translations in Flash Player when drawing to a bitmap.
+const QUARTER_PIXEL: i32 = Twips::TWIPS_PER_PIXEL / 4;
 
 impl TransformStack {
     pub fn new() -> Self {
-        Self(vec![Transform::default()])
+        Self {
+            stack: vec![Transform::default()],
+            round_translations: false,
+        }
+    }
+
+    /// Creates a stack for drawing to a bitmap at "high" or "best" quality.
+    ///
+    /// Flash Player rounds the translation of the first transform (the one given to `draw`)
+    /// down to a quarter of a pixel, and the translation added by each following transform
+    /// to the nearest quarter of a pixel.
+    pub fn for_bitmap_draw() -> Self {
+        Self {
+            stack: vec![Transform::default()],
+            round_translations: true,
+        }
     }
 
     pub fn push(&mut self, transform: &Transform) {
         let cur_transform = self.transform();
-        let matrix = cur_transform.matrix * transform.matrix;
+        let mut matrix = cur_transform.matrix * transform.matrix;
+        if self.round_translations {
+            let is_first = self.stack.len() == 1;
+            let round = |from: Twips, to: Twips| {
+                let added = to.get() - from.get();
+                let quarters = if is_first {
+                    added.div_euclid(QUARTER_PIXEL)
+                } else {
+                    (2 * added + QUARTER_PIXEL).div_euclid(2 * QUARTER_PIXEL)
+                };
+                Twips::new(from.get() + quarters * QUARTER_PIXEL)
+            };
+            matrix.tx = round(cur_transform.matrix.tx, matrix.tx);
+            matrix.ty = round(cur_transform.matrix.ty, matrix.ty);
+        }
         let color_transform = cur_transform.color_transform * transform.color_transform;
         let tz = cur_transform.tz + transform.tz;
-        self.0.push(Transform {
+        self.stack.push(Transform {
             matrix,
             color_transform,
             // TODO: Merge perspective_projections from cur_transform and transform properly
@@ -34,12 +71,12 @@ impl TransformStack {
     }
 
     pub fn pop(&mut self) {
-        assert!(self.0.len() > 1, "Transform stack underflow");
-        self.0.pop();
+        assert!(self.stack.len() > 1, "Transform stack underflow");
+        self.stack.pop();
     }
 
     pub fn transform(&self) -> Transform {
-        self.0[self.0.len() - 1].clone()
+        self.stack[self.stack.len() - 1].clone()
     }
 }
 
