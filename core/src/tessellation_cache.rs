@@ -7,12 +7,15 @@ const RETESSELLATION_SCALE_THRESHOLD: f32 = 2.0;
 /// Used to avoid computing the inverse repeatedly when comparing scale ratios against the threshold.
 const RETESSELLATION_SCALE_THRESHOLD_INVERSE: f32 = 1.0 / RETESSELLATION_SCALE_THRESHOLD;
 
+/// How far a shape's proportions may drift from a cached tessellation's before it is redone.
+const RETESSELLATION_STRETCH_TOLERANCE: f32 = 0.02;
+
 /// The maximum number of retessellated shapes to cache per original shape.
 const RETESSELLATION_CACHE_SIZE: usize = 4;
 
 #[derive(Clone, Debug)]
 pub(crate) struct TessellationCache {
-    entries: [Option<(f32, ShapeHandle)>; RETESSELLATION_CACHE_SIZE],
+    entries: [Option<((f32, f32), ShapeHandle)>; RETESSELLATION_CACHE_SIZE],
     len: usize,
 }
 
@@ -36,17 +39,21 @@ impl TessellationCache {
     ///
     /// If the closest scale is NOT within the retessellation threshold,
     /// then `None` is returned, indicating that the shape should be retessellated at the target scale.
-    pub(crate) fn find_near_and_touch(&mut self, target_scale: f32) -> Option<ShapeHandle> {
+    pub(crate) fn find_near_and_touch(&mut self, target_scale: (f32, f32)) -> Option<ShapeHandle> {
         let mut best_index = None;
         let mut best_deviation = f32::INFINITY;
 
         for (index, entry) in self.entries[..self.len].iter().enumerate() {
             if let Some((cached_scale, _)) = entry {
-                let ratio = f32::abs(target_scale / cached_scale);
+                let ratio = f32::abs(target_scale.0 / cached_scale.0);
+                // How far the shape's proportions are from the cached ones: a stroke built for
+                // one set of proportions is the wrong thickness on one axis at another.
+                let stretch = f32::abs(target_scale.1 / cached_scale.1) / ratio;
 
                 // Check if the cached scale is within the retessellation threshold of the target scale.
                 if ratio <= RETESSELLATION_SCALE_THRESHOLD
                     && ratio >= RETESSELLATION_SCALE_THRESHOLD_INVERSE
+                    && (stretch - 1.0).abs() <= RETESSELLATION_STRETCH_TOLERANCE
                 {
                     // Choose the cached entry with the smallest deviation from the target scale.
                     let deviation = f32::abs(ratio - 1.0);
@@ -67,7 +74,7 @@ impl TessellationCache {
     ///
     /// If the cache is full, the least recently used entry will be evicted to make room for the new entry.
     /// We assume that the caller has already checked that the new entry is not too similar to existing entries.
-    pub(crate) fn insert(&mut self, scale: f32, handle: ShapeHandle) {
+    pub(crate) fn insert(&mut self, scale: (f32, f32), handle: ShapeHandle) {
         if self.len < RETESSELLATION_CACHE_SIZE {
             // If the cache is not full, simply add the new entry at the end.
             self.entries[self.len] = Some((scale, handle));

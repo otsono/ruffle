@@ -287,12 +287,16 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         &mut self,
         shape: DistilledShape,
         bitmap_source: &dyn BitmapSource,
-        scale: f32,
+        scale_x: f32,
+        scale_y: f32,
     ) -> Mesh {
         let shape_id = shape.id;
-        let lyon_mesh =
-            self.shape_tessellator
-                .tessellate_shape_with_scale(shape, bitmap_source, scale);
+        let lyon_mesh = self.shape_tessellator.tessellate_shape_with_scales(
+            shape,
+            bitmap_source,
+            scale_x,
+            scale_y,
+        );
 
         let mut draws = Vec::with_capacity(lyon_mesh.draws.len());
         let mut uniform_buffer = BufferBuilder::new(
@@ -529,7 +533,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         shape: DistilledShape,
         bitmap_source: &dyn BitmapSource,
     ) -> ShapeHandle {
-        let mesh = self.register_shape_internal(shape, bitmap_source, 1.0);
+        let mesh = self.register_shape_internal(shape, bitmap_source, 1.0, 1.0);
         ShapeHandle(Arc::new(mesh))
     }
 
@@ -540,7 +544,19 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         bitmap_source: &dyn BitmapSource,
         scale: f32,
     ) -> ShapeHandle {
-        let mesh = self.register_shape_internal(shape, bitmap_source, scale);
+        let mesh = self.register_shape_internal(shape, bitmap_source, scale, scale);
+        ShapeHandle(Arc::new(mesh))
+    }
+
+    #[instrument(level = "debug", skip_all)]
+    fn register_shape_with_scales(
+        &mut self,
+        shape: DistilledShape,
+        bitmap_source: &dyn BitmapSource,
+        scale_x: f32,
+        scale_y: f32,
+    ) -> ShapeHandle {
+        let mesh = self.register_shape_internal(shape, bitmap_source, scale_x, scale_y);
         ShapeHandle(Arc::new(mesh))
     }
 

@@ -46,6 +46,17 @@ pub trait RenderBackend: Any {
         self.register_shape(shape, bitmap_source)
     }
 
+    /// Like `register_shape_with_scale`, with the scale on each axis apart.
+    fn register_shape_with_scales(
+        &mut self,
+        shape: DistilledShape,
+        bitmap_source: &dyn BitmapSource,
+        scale_x: f32,
+        scale_y: f32,
+    ) -> ShapeHandle {
+        self.register_shape_with_scale(shape, bitmap_source, (scale_x + scale_y) * 0.5)
+    }
+
     fn render_offscreen(
         &mut self,
         handle: BitmapHandle,
