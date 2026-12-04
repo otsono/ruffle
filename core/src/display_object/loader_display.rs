@@ -58,6 +58,7 @@ impl<'gc> LoaderDisplay<'gc> {
 
         obj.set_placed_by_avm2_script(true);
         activation.context.orphan_manager.add_orphan_obj(obj.into());
+        activation.context.note_frame_scripts_pending();
         obj
     }
 
