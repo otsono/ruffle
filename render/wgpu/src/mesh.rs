@@ -1,6 +1,8 @@
 use crate::backend::WgpuRenderBackend;
 use crate::target::RenderTarget;
-use crate::{Descriptors, GradientUniforms, PosColorVertex, PosUvVertex, as_texture};
+use crate::{
+    Descriptors, GradientUniforms, PosColorVertex, PosUvVertex, ThinStrokeVertex, as_texture,
+};
 use std::any::Any;
 use std::ops::Range;
 use wgpu::util::DeviceExt;
@@ -85,6 +87,16 @@ impl PendingDraw {
                     .add(&vertices)
                     .expect("Mesh vertex buffer was too large!")
             }
+            TessDrawType::ThinStrokes(vertices) => {
+                let vertices: Vec<_> = vertices
+                    .iter()
+                    .copied()
+                    .map(ThinStrokeVertex::from)
+                    .collect();
+                vertex_buffer
+                    .add(&vertices)
+                    .expect("Mesh vertex buffer was too large!")
+            }
             TessDrawType::Gradient { matrix, .. } => {
                 let vertices: Vec<_> = draw
                     .vertices
@@ -116,6 +128,7 @@ impl PendingDraw {
         *indices_so_far += index_count;
         let draw_type = match draw.draw_type {
             TessDrawType::Color => PendingDrawType::color(),
+            TessDrawType::ThinStrokes(_) => PendingDrawType::ThinStrokes,
             TessDrawType::Gradient {
                 matrix: _,
                 gradient,
@@ -135,6 +148,7 @@ impl PendingDraw {
 #[derive(Debug)]
 pub enum PendingDrawType {
     Color,
+    ThinStrokes,
     Gradient {
         gradient_index: usize,
         bind_group_label: Option<String>,
@@ -200,6 +214,7 @@ impl PendingDrawType {
     ) -> DrawType {
         match self {
             PendingDrawType::Color => DrawType::Color,
+            PendingDrawType::ThinStrokes => DrawType::ThinStrokes,
             PendingDrawType::Gradient {
                 gradient_index,
                 bind_group_label,
@@ -243,6 +258,7 @@ impl PendingDrawType {
 #[derive(Debug)]
 pub enum DrawType {
     Color,
+    ThinStrokes,
     Gradient { bind_group: wgpu::BindGroup },
     Bitmap { binds: BitmapBinds },
 }

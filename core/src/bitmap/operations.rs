@@ -1482,6 +1482,11 @@ pub fn draw<'gc>(
         transform_stack: &mut transform_stack,
         is_offscreen: true,
         use_bitmap_cache: false,
+        // Not at the qualities between and above these.
+        thin_strokes: matches!(
+            quality,
+            StageQuality::Low | StageQuality::High | StageQuality::Best
+        ),
         stage: context.stage,
         player_runtime: context.avm2.player_runtime,
     };

@@ -605,6 +605,11 @@ pub struct RenderContext<'a, 'gc> {
     /// Whether to use cacheAsBitmap, vs drawing everything explicitly
     pub use_bitmap_cache: bool,
 
+    /// Whether a stroke too thin to be drawn at its own width is drawn a pixel wide and, where
+    /// level or upright, on whole pixels. Flash Player does this when it draws into a bitmap
+    /// at some qualities.
+    pub thin_strokes: bool,
+
     /// The current player's stage (including all loaded levels)
     pub stage: Stage<'gc>,
 

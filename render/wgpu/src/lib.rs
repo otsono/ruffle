@@ -130,6 +130,31 @@ impl From<TessVertex> for PosColorVertex {
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
+struct ThinStrokeVertex {
+    from: [f32; 2],
+    to: [f32; 2],
+    side: f32,
+    color: [f32; 4],
+}
+
+impl From<ruffle_render::tessellator::ThinStrokeVertex> for ThinStrokeVertex {
+    fn from(vertex: ruffle_render::tessellator::ThinStrokeVertex) -> Self {
+        Self {
+            from: vertex.from,
+            to: vertex.to,
+            side: vertex.side,
+            color: [
+                f32::from(vertex.color.r) / 255.0,
+                f32::from(vertex.color.g) / 255.0,
+                f32::from(vertex.color.b) / 255.0,
+                f32::from(vertex.color.a) / 255.0,
+            ],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
 struct GradientUniforms {
     focal_point: f32,
     interpolation: i32,
