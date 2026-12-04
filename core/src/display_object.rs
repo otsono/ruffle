@@ -1968,7 +1968,7 @@ pub trait TDisplayObject<'gc>:
         let parent_removed = had_parent && parent.is_none();
 
         // This object may bring clips with frame scripts to run to where a goto looks for them.
-        *context.frame_scripts_pending = true;
+        context.note_frame_scripts_pending();
         if let Some(parent) = parent {
             parent.invalidate_frame_construction();
         }

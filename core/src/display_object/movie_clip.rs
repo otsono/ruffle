@@ -871,7 +871,7 @@ impl<'gc> MovieClip<'gc> {
             && self.last_queued_script_frame() != Some(frame)
             && self.has_frame_script(frame)
         {
-            *context.frame_scripts_pending = true;
+            context.note_frame_scripts_pending();
         }
     }
 
@@ -968,6 +968,8 @@ impl<'gc> MovieClip<'gc> {
                 // the current frame, the goto is properly queued.
 
                 self.0.queued_goto.set(Some(goto_info));
+                // Running frame scripts also runs queued gotos.
+                context.note_frame_scripts_pending();
 
                 // In SWFv9, the goto doesn't run a nested frame, so if we have
                 // a frame script on that frame, add ourselves to the frame
@@ -2861,7 +2863,7 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
         unlock!(write, MovieClipData, object2).set(Some(to));
         if self.parent().is_none() {
             context.orphan_manager.add_orphan_obj(self.into());
-            *context.frame_scripts_pending = true;
+            context.note_frame_scripts_pending();
         }
     }
 
@@ -5173,7 +5175,6 @@ impl ClipEventHandler {
     }
 }
 
-
 // ---- rig only: checks that a skipped walk really had nothing to do ----
 
 /// `Some("panic")` or `Some("log")` when RUFFLE_CHECK_SKIPS asks for skipped walks to be verified.
@@ -5192,10 +5193,17 @@ pub fn report_skip_mismatch(what: &str, why: String) {
     if check_skips() == Some("panic") {
         panic!("SKIP MISMATCH ({what}): {why}");
     }
-    let line = format!("SKIP MISMATCH [{}] ({what}): {why}\n", std::thread::current().name().unwrap_or("?"));
+    let line = format!(
+        "SKIP MISMATCH [{}] ({what}): {why}\n",
+        std::thread::current().name().unwrap_or("?")
+    );
     if let Ok(path) = std::env::var("RUFFLE_CHECK_LOG") {
         use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
             let _ = f.write_all(line.as_bytes());
         }
     } else if n <= 40 || n % 1000 == 0 {
@@ -5205,7 +5213,11 @@ pub fn report_skip_mismatch(what: &str, why: String) {
 
 fn describe(object: DisplayObject<'_>) -> String {
     match object.as_movie_clip() {
-        Some(mc) => format!("clip {:?} at frame {}", mc.name().map(|n| n.to_string()), mc.current_frame()),
+        Some(mc) => format!(
+            "clip {:?} at frame {}",
+            mc.name().map(|n| n.to_string()),
+            mc.current_frame()
+        ),
         None => format!("{:?}", object.name().map(|n| n.to_string())),
     }
 }
@@ -5240,16 +5252,31 @@ pub fn construct_frame_work<'gc>(
         if construct_phase {
             let has_script = mc.has_frame_script(mc.0.current_frame.get());
             if mc.has_pending_script() != has_script {
-                return Some(format!("pending flag {} but script {} on {}", mc.has_pending_script(), has_script, describe(object)));
+                return Some(format!(
+                    "pending flag {} but script {} on {}",
+                    mc.has_pending_script(),
+                    has_script,
+                    describe(object)
+                ));
             }
             let frame = mc.0.queued_script_frame.get();
-            if !scripts_flag && mc.has_pending_script() && mc.last_queued_script_frame() != Some(frame) && mc.has_frame_script(frame) {
-                return Some(format!("would flag a runnable script on {}", describe(object)));
+            if !scripts_flag
+                && mc.has_pending_script()
+                && mc.last_queued_script_frame() != Some(frame)
+                && mc.has_frame_script(frame)
+            {
+                return Some(format!(
+                    "would flag a runnable script on {}",
+                    describe(object)
+                ));
             }
         }
         None
     } else if object.as_stage().is_some() || object.as_container().is_some() {
-        Some(format!("a container that is always walked: {}", describe(object)))
+        Some(format!(
+            "a container that is always walked: {}",
+            describe(object)
+        ))
     } else if object.movie().is_action_script_3() && object.object2().is_none() {
         Some(format!("unconstructed leaf {}", describe(object)))
     } else {

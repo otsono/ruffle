@@ -157,7 +157,8 @@ pub fn run_inner_goto_frame<'gc>(
 
     *context.frame_phase = FramePhase::FrameScripts;
     // Most gotos leave no frame script to run, so don't walk the display list for those.
-    let run_scripts = std::mem::take(context.frame_scripts_pending) || !removed_frame_scripts.is_empty();
+    let run_scripts = *context.frame_scripts_pending || !removed_frame_scripts.is_empty();
+    let noted = *context.frame_scripts_noted;
     if !run_scripts && crate::display_object::movie_clip::check_skips().is_some() {
         let mut work = crate::display_object::movie_clip::frame_script_work(stage.into());
         OrphanManager::each_orphan_obj(context, |orphan, _| {
@@ -177,6 +178,12 @@ pub fn run_inner_goto_frame<'gc>(
 
         for child in removed_frame_scripts {
             child.run_frame_scripts(context);
+        }
+
+        // Everything that had a script to run has run it. If a script that ran here gave
+        // another clip one, that clip may have been passed already, so the next goto looks again.
+        if *context.frame_scripts_noted == noted {
+            *context.frame_scripts_pending = false;
         }
     }
 
