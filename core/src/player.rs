@@ -2441,6 +2441,9 @@ impl Player {
         // GC
         if std::mem::take(&mut self.needs_gc) {
             self.gc_arena.borrow_mut().finish_cycle();
+            self.gc_arena
+                .borrow()
+                .mutate(|_, root| crate::leak_path::report(root));
         } else {
             self.gc_arena.borrow_mut().collect_debt();
         }
