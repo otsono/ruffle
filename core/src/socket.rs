@@ -479,7 +479,28 @@ impl<'gc> Sockets<'gc> {
         }
     }
 
+    /// Sends data that was written to connected sockets but not flushed.
+    ///
+    /// NOTE: Flash Player flushes sockets automatically between frames.
+    fn flush_pending_writes(&mut self) {
+        for socket in self.sockets.values() {
+            if !socket.connected.get() {
+                continue;
+            }
+
+            if let SocketKind::Avm2(target) = socket.target {
+                let data = std::mem::take(&mut *target.write_buffer());
+                if !data.is_empty()
+                    && let Err(e) = socket.sender.borrow().try_send(data)
+                {
+                    tracing::error!("Failed to send data to socket: {:?}", e);
+                }
+            }
+        }
+    }
+
     pub fn update_sockets(context: &mut UpdateContext<'gc>) {
+        context.sockets.flush_pending_writes();
         Self::update_datagrams(context);
 
         // Apply address updates first, so that the handler of a `ServerSocket`
