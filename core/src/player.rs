@@ -636,7 +636,7 @@ impl Player {
         self.update_net_connections();
         self.update_workers();
         self.update_timers(dt);
-        self.update(|context| {
+        self.update_without_mouse(|context| {
             StreamManager::tick(context, dt);
         });
         self.audio.tick();
@@ -2442,6 +2442,29 @@ impl Player {
         rval
     }
 
+    /// Like `update`, but without keeping the hover state up to date.
+    ///
+    /// Finding the object under the mouse is expensive, so this is used for
+    /// the updates that `tick` does every time. The hover state is updated
+    /// when the next frame runs.
+    fn update_without_mouse<F, R>(&mut self, func: F) -> R
+    where
+        F: for<'gc> FnOnce(&mut UpdateContext<'gc>) -> R,
+    {
+        let rval = self.mutate_with_update_context(|context| {
+            let rval = func(context);
+
+            Self::run_actions(context);
+
+            rval
+        });
+
+        // GC
+        self.gc_arena.borrow_mut().collect_debt();
+
+        rval
+    }
+
     pub fn flush_shared_objects(&mut self) {
         self.update(|context| {
             if let Some(mut avm1_activation) =
@@ -2487,7 +2510,7 @@ impl Player {
 
     /// Apply worker state changes and dispatch their `workerState` events.
     pub fn update_workers(&mut self) {
-        self.update(|context| {
+        self.update_without_mouse(|context| {
             Avm2::update_pending_workers(context);
         });
     }
