@@ -4,11 +4,14 @@
 //! The messages are those of the proxy in `tools/net-proxy`: every WebSocket
 //! message is binary and starts with a type byte, and an address is a length
 //! byte (4 or 16), the address, and the port in big-endian.
+//!
+//! Datagrams between two browsers on the same proxy go over a direct link
+//! once it is open, see [crate::direct_link].
 
+use crate::direct_link::{DirectLink, LinkEvent};
 use async_channel::{Receiver, Sender};
-use futures_util::future::Either;
 use futures_util::stream::{SplitSink, SplitStream};
-use futures_util::{SinkExt, StreamExt, future};
+use futures_util::{SinkExt, StreamExt};
 use gloo_net::websocket::{Message, futures::WebSocket};
 use ruffle_core::backend::navigator::{AcceptedSocket, DatagramEvent};
 use ruffle_core::socket::{DatagramHandle, ServerHandle, SocketAction, SocketHandle};
@@ -23,6 +26,8 @@ const LISTEN: u8 = 0x04;
 const ACCEPTED: u8 = 0x05;
 const DATA: u8 = 0x06;
 const CLOSED: u8 = 0x07;
+const PEER: u8 = 0x10;
+const SIGNAL: u8 = 0x11;
 
 type WsWrite = SplitSink<WebSocket, Message>;
 type WsRead = SplitStream<WebSocket>;
@@ -107,35 +112,179 @@ async fn resolve(
     take_address(&resolved[1..]).map(|(address, _)| address)
 }
 
+/// What the tasks and links of a datagram socket report to its loop.
+enum DatagramReport {
+    /// A message from the proxy, or `None` once it closed the WebSocket.
+    FromProxy(Option<Vec<u8>>),
+    /// A datagram the movie sends, or `None` once it closed the socket.
+    FromMovie(Option<(SocketAddr, Vec<u8>)>),
+    Link(u16, LinkEvent),
+}
+
+/// How many sockets may have signalling waiting for their Peer message, and
+/// how much each.
+const MAX_EARLY_SIGNALS: usize = 16;
+
 /// Forwards datagrams between the proxy and the player until either one
 /// stops. `deliver` returns `false` once the player stopped listening.
+///
+/// When the proxy says that the far end is another socket of the proxy, a
+/// direct link to it is set up, and its datagrams go over the link once it
+/// is open.
 async fn forward_datagrams(
     mut ws_write: WsWrite,
     mut ws_read: WsRead,
     outgoing: Receiver<(SocketAddr, Vec<u8>)>,
+    ice_servers: Vec<String>,
     mut deliver: impl FnMut(SocketAddr, Vec<u8>) -> bool,
 ) {
-    loop {
-        match future::select(ws_read.next(), std::pin::pin!(outgoing.recv())).await {
-            Either::Left((Some(Ok(Message::Bytes(data))), _)) => {
-                if data.first() == Some(&DATAGRAM)
-                    && let Some((from, payload)) = take_address(&data[1..])
-                    && !deliver(from, payload.to_vec())
-                {
-                    break;
+    let (reports, incoming_reports) = async_channel::unbounded();
+    let from_proxy = reports.clone();
+    spawn_local(async move {
+        while let Some(message) = ws_read.next().await {
+            match message {
+                Ok(Message::Bytes(data)) => {
+                    if from_proxy
+                        .send(DatagramReport::FromProxy(Some(data)))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
+                Ok(Message::Text(_)) => {}
+                Err(_) => break,
             }
-            Either::Left((Some(Ok(Message::Text(_))), _)) => {}
-            Either::Right((Ok((to, payload)), _)) => {
+        }
+        let _ = from_proxy.send(DatagramReport::FromProxy(None)).await;
+    });
+    let from_movie = reports.clone();
+    spawn_local(async move {
+        while let Ok(datagram) = outgoing.recv().await {
+            if from_movie
+                .send(DatagramReport::FromMovie(Some(datagram)))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        let _ = from_movie.send(DatagramReport::FromMovie(None)).await;
+    });
+    let (link_events, incoming_link_events) = async_channel::unbounded();
+    let from_links = reports;
+    spawn_local(async move {
+        while let Ok((port, event)) = incoming_link_events.recv().await {
+            if from_links
+                .send(DatagramReport::Link(port, event))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+
+    // The direct links to other sockets of the proxy, by the port of each.
+    let mut links: HashMap<u16, DirectLink> = HashMap::new();
+    // Signalling that arrived before the proxy said who it is from.
+    let mut early_signals: HashMap<u16, Vec<String>> = HashMap::new();
+
+    while let Ok(report) = incoming_reports.recv().await {
+        let to_proxy = match report {
+            DatagramReport::FromProxy(None) | DatagramReport::FromMovie(None) => break,
+            DatagramReport::FromMovie(Some((to, payload))) => {
+                let direct = links.get(&to.port()).filter(|link| link.address == to);
+                if direct.is_some_and(|link| link.send(&payload)) {
+                    continue;
+                }
                 let mut message = vec![DATAGRAM];
                 put_address(&mut message, to);
                 message.extend_from_slice(&payload);
-                if ws_write.send(Message::Bytes(message)).await.is_err() {
-                    break;
+                message
+            }
+            DatagramReport::FromProxy(Some(data)) => {
+                match data.split_first() {
+                    Some((&DATAGRAM, rest)) => {
+                        if let Some((from, payload)) = take_address(rest)
+                            && !deliver(from, payload.to_vec())
+                        {
+                            break;
+                        }
+                    }
+                    Some((&PEER, rest)) => {
+                        if let Some((address, role)) = take_address(rest)
+                            && !links.contains_key(&address.port())
+                            && let Some(link) = DirectLink::start(
+                                address,
+                                role.first() == Some(&1),
+                                &ice_servers,
+                                &link_events,
+                            )
+                        {
+                            for signal in early_signals.remove(&address.port()).unwrap_or_default()
+                            {
+                                link.signal(signal);
+                            }
+                            links.insert(address.port(), link);
+                        }
+                    }
+                    Some((&SIGNAL, rest)) if rest.len() >= 2 => {
+                        let port = u16::from_be_bytes([rest[0], rest[1]]);
+                        let signal = String::from_utf8_lossy(&rest[2..]).into_owned();
+                        match links.get(&port) {
+                            Some(link) => link.signal(signal),
+                            None => {
+                                if early_signals.len() < MAX_EARLY_SIGNALS
+                                    || early_signals.contains_key(&port)
+                                {
+                                    let waiting = early_signals.entry(port).or_default();
+                                    if waiting.len() < MAX_EARLY_SIGNALS {
+                                        waiting.push(signal);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            DatagramReport::Link(port, event) => {
+                let Some(link) = links.get_mut(&port) else {
+                    continue;
+                };
+                match event {
+                    LinkEvent::Signal(signal) => {
+                        let mut message = vec![SIGNAL];
+                        message.extend_from_slice(&port.to_be_bytes());
+                        message.extend_from_slice(signal.as_bytes());
+                        message
+                    }
+                    LinkEvent::Channel(channel) => {
+                        link.set_channel(channel);
+                        continue;
+                    }
+                    LinkEvent::Open => {
+                        link.set_open();
+                        continue;
+                    }
+                    LinkEvent::Message(data) => {
+                        if !deliver(link.address, data) {
+                            break;
+                        }
+                        continue;
+                    }
+                    LinkEvent::Closed => {
+                        // Datagrams to this address go through the proxy again.
+                        links.remove(&port);
+                        continue;
+                    }
                 }
             }
-            // The proxy closed the WebSocket, or the player closed the socket.
-            _ => break,
+        };
+        if ws_write.send(Message::Bytes(to_proxy)).await.is_err() {
+            break;
         }
     }
     let _ = ws_write.close().await;
@@ -148,6 +297,7 @@ pub async fn open_datagram_socket(
     url: String,
     host: String,
     port: u16,
+    ice_servers: Vec<String>,
     outgoing: Receiver<(SocketAddr, Vec<u8>)>,
     events: Sender<DatagramEvent>,
 ) {
@@ -169,7 +319,7 @@ pub async fn open_datagram_socket(
     {
         return;
     }
-    forward_datagrams(ws_write, ws_read, outgoing, |from, data| {
+    forward_datagrams(ws_write, ws_read, outgoing, ice_servers, |from, data| {
         events
             .try_send(DatagramEvent::Received { from, data })
             .is_ok()
@@ -184,6 +334,7 @@ pub async fn bind_datagram_socket(
     url: String,
     address: SocketAddr,
     handle: DatagramHandle,
+    ice_servers: Vec<String>,
     outgoing: Receiver<(SocketAddr, Vec<u8>)>,
     sender: Sender<SocketAction>,
 ) {
@@ -198,7 +349,7 @@ pub async fn bind_datagram_socket(
     {
         return;
     }
-    forward_datagrams(ws_write, ws_read, outgoing, |from, data| {
+    forward_datagrams(ws_write, ws_read, outgoing, ice_servers, |from, data| {
         sender
             .try_send(SocketAction::Datagram(handle, from, data))
             .is_ok()
