@@ -874,8 +874,9 @@ impl<'gc> TDisplayObject<'gc> for Stage<'gc> {
         }
     }
 
-    fn is_frame_constructed(self) -> bool {
-        false
+    fn needs_frame_construction(self) -> bool {
+        // This isn't kept track of here: `construct_frame` always visits the children.
+        true
     }
 
     fn object1(self) -> Option<Avm1Object<'gc>> {

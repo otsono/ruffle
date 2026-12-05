@@ -1969,7 +1969,7 @@ pub trait TDisplayObject<'gc>:
         let parent_removed = had_parent && parent.is_none();
 
         // This object may bring clips with frame scripts to run to where a goto looks for them.
-        context.note_frame_scripts_pending();
+        context.pending_frame_scripts.mark();
         if let Some(parent) = parent {
             parent.invalidate_frame_construction();
         }
@@ -2411,23 +2411,20 @@ pub trait TDisplayObject<'gc>:
     ///    as properties on the class
     fn construct_frame(self, _context: &mut UpdateContext<'gc>) {}
 
-    /// Whether `construct_frame` would do nothing for this object and its children.
+    /// Whether `construct_frame` has anything to do for this object or its children.
     ///
     /// A goto runs `construct_frame` for the whole stage, and this is what lets
     /// it skip the parts of the display list where nothing changed.
-    fn is_frame_constructed(self) -> bool {
-        true
+    fn needs_frame_construction(self) -> bool {
+        false
     }
 
     /// To be called when `construct_frame` may have work to do for this object
     /// again: makes the next one reach it.
     #[no_dynamic]
     fn invalidate_frame_construction(self) {
-        self.base().set_frame_constructed(false);
-        let mut ancestor = self.parent();
-        while let Some(current) = ancestor {
-            current.base().set_frame_constructed(false);
-            ancestor = current.parent();
+        for object in core::iter::successors(Some(self), |object| object.parent()) {
+            object.base().set_frame_constructed(false);
         }
     }
 

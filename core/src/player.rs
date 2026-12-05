@@ -42,7 +42,7 @@ use crate::external::{ExternalInterface, ExternalInterfaceProvider, NullFsComman
 use crate::external::{FsCommandProvider, Value as ExternalValue};
 use crate::focus_tracker::NavigationDirection;
 use crate::font::DefaultFont;
-use crate::frame_lifecycle::{FramePhase, run_all_phases_avm2};
+use crate::frame_lifecycle::{FramePhase, PendingFrameScripts, run_all_phases_avm2};
 use crate::input::InputEvent;
 use crate::input::InputManager;
 use crate::library::Library;
@@ -362,8 +362,7 @@ pub struct Player {
 
     frame_phase: FramePhase,
 
-    frame_scripts_pending: bool,
-    frame_scripts_noted: u32,
+    pending_frame_scripts: PendingFrameScripts,
 
     stub_tracker: StubCollection,
 
@@ -2366,8 +2365,7 @@ impl Player {
                 forced_frame_rate: this.forced_frame_rate,
                 actions_since_timeout_check: &mut this.actions_since_timeout_check,
                 frame_phase: &mut this.frame_phase,
-                frame_scripts_pending: &mut this.frame_scripts_pending,
-                frame_scripts_noted: &mut this.frame_scripts_noted,
+                pending_frame_scripts: &mut this.pending_frame_scripts,
                 stub_tracker: &mut this.stub_tracker,
                 stream_manager,
                 sockets,
@@ -3150,8 +3148,7 @@ impl PlayerBuilder {
                 frame_rate,
                 forced_frame_rate,
                 frame_phase: Default::default(),
-                frame_scripts_pending: true,
-                frame_scripts_noted: 0,
+                pending_frame_scripts: Default::default(),
                 frame_accumulator: FloatDuration::ZERO,
                 recent_run_frame_timings: VecDeque::with_capacity(10),
                 start_time: Instant::now(),

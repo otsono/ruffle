@@ -64,6 +64,60 @@ pub enum FramePhase {
     Idle,
 }
 
+/// Whether a goto has frame scripts to run.
+///
+/// A goto runs the frame scripts of the whole stage, and most of the time there
+/// are none to run. This is marked whenever a display object may have gotten one,
+/// so that a goto can skip walking the display list when it isn't.
+#[derive(Debug)]
+pub struct PendingFrameScripts {
+    /// Whether a display object may have a frame script to run.
+    pending: bool,
+
+    /// How many times `mark` was called, which tells whether it was called
+    /// while the frame scripts were being run.
+    marks: u32,
+}
+
+impl Default for PendingFrameScripts {
+    fn default() -> Self {
+        Self {
+            // Nothing is known about a movie that hasn't run a frame yet.
+            pending: true,
+            marks: 0,
+        }
+    }
+}
+
+impl PendingFrameScripts {
+    /// To be called when a display object may have gotten a frame script to
+    /// run: makes the next goto run frame scripts.
+    pub fn mark(&mut self) {
+        self.pending = true;
+        self.marks = self.marks.wrapping_add(1);
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.pending
+    }
+
+    /// To be read before the frame scripts are run, and passed to `finish_run`.
+    pub fn marks(&self) -> u32 {
+        self.marks
+    }
+
+    /// To be called once a goto has run the frame scripts.
+    ///
+    /// Every object that had a script to run has run it. An object that got one
+    /// from a script that ran in the meantime may have been passed already,
+    /// though, in which case the next goto has to look again.
+    pub fn finish_run(&mut self, marks_before: u32) {
+        if self.marks == marks_before {
+            self.pending = false;
+        }
+    }
+}
+
 /// Run one frame according to AVM2 frame order.
 /// NOTE: The `each_orphan_movie` calls are in really odd places,
 /// but this is needed to match Flash Player's output. There may
@@ -143,7 +197,7 @@ pub fn run_inner_goto_frame<'gc>(
     // already ran on this frame.
     for clip in std::mem::take(&mut context.frame_script_cleanup_queue) {
         clip.set_last_queued_script_frame(None);
-        clip.note_pending_frame_script(context);
+        clip.mark_runnable_frame_script(context);
     }
 
     // Note - we do *not* call `enter_frame` or dispatch an `enterFrame` event
@@ -157,8 +211,8 @@ pub fn run_inner_goto_frame<'gc>(
 
     *context.frame_phase = FramePhase::FrameScripts;
     // Most gotos leave no frame script to run, so don't walk the display list for those.
-    if *context.frame_scripts_pending || !removed_frame_scripts.is_empty() {
-        let noted = *context.frame_scripts_noted;
+    if context.pending_frame_scripts.is_pending() || !removed_frame_scripts.is_empty() {
+        let marks = context.pending_frame_scripts.marks();
 
         stage.run_frame_scripts(context);
         OrphanManager::each_orphan_obj(context, |orphan, context| {
@@ -169,11 +223,7 @@ pub fn run_inner_goto_frame<'gc>(
             child.run_frame_scripts(context);
         }
 
-        // Everything that had a script to run has run it. If a script that ran here gave
-        // another clip one, that clip may have been passed already, so the next goto looks again.
-        if *context.frame_scripts_noted == noted {
-            *context.frame_scripts_pending = false;
-        }
+        context.pending_frame_scripts.finish_run(marks);
     }
 
     *context.frame_phase = FramePhase::Exit;
@@ -219,7 +269,7 @@ fn run_frame_script_cleanup(context: &mut UpdateContext) {
         clip.set_has_pending_script(true);
         clip.set_last_queued_script_frame(None);
         clip.run_local_frame_scripts(context);
-        clip.frame_script_changed(context);
+        clip.mark_runnable_frame_script(context);
     }
 }
 
