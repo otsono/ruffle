@@ -37,6 +37,7 @@ members = [
     "tests/framework",
 
     "tools/asc",
+    "tools/net-proxy",
     "tools/fuzzer",
     "tools/stub-report",
 ]

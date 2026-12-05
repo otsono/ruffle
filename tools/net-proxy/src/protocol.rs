@@ -1,0 +1,70 @@
+//! The messages of a datagram socket carried over a WebSocket.
+//!
+//! Every WebSocket message is binary and starts with a type byte. An address
+//! is a length byte (4 or 16), the address, and the port in big-endian.
+//!
+//! | Type | From   | Content                                             |
+//! |------|--------|-----------------------------------------------------|
+//! | 0x01 | client | Bind: the local address to bind (port 0 for any)    |
+//! | 0x01 | proxy  | Bound: the bound address, then reachable addresses  |
+//! | 0x02 | client | Resolve: a port, then a host name in UTF-8          |
+//! | 0x02 | proxy  | Resolved: the address, or nothing if it failed      |
+//! | 0x03 | both   | Datagram: the far address, then the payload         |
+//! | 0x7f | proxy  | Error: a message in UTF-8. The socket is closed.    |
+//!
+//! The client sends Bind first. Nothing else is accepted before it.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+pub const BIND: u8 = 0x01;
+pub const RESOLVE: u8 = 0x02;
+pub const DATAGRAM: u8 = 0x03;
+pub const ERROR: u8 = 0x7f;
+
+pub fn put_address(out: &mut Vec<u8>, address: SocketAddr) {
+    match address.ip() {
+        IpAddr::V4(ip) => {
+            out.push(4);
+            out.extend_from_slice(&ip.octets());
+        }
+        IpAddr::V6(ip) => {
+            out.push(16);
+            out.extend_from_slice(&ip.octets());
+        }
+    }
+    out.extend_from_slice(&address.port().to_be_bytes());
+}
+
+/// Reads an address from the start of `data`, returning it and the rest.
+pub fn take_address(data: &[u8]) -> Option<(SocketAddr, &[u8])> {
+    let (&len, data) = data.split_first()?;
+    let len = usize::from(len);
+    if data.len() < len + 2 {
+        return None;
+    }
+    let ip = match len {
+        4 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&data[..4]).ok()?)),
+        16 => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&data[..16]).ok()?)),
+        _ => return None,
+    };
+    let port = u16::from_be_bytes([data[len], data[len + 1]]);
+    Some((SocketAddr::new(ip, port), &data[len + 2..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn address_round_trip() {
+        for text in ["10.1.2.3:27300", "[2001:db8::1]:1935"] {
+            let address: SocketAddr = text.parse().unwrap();
+            let mut data = vec![];
+            put_address(&mut data, address);
+            data.extend_from_slice(b"rest");
+            assert_eq!(take_address(&data), Some((address, &b"rest"[..])));
+        }
+        assert_eq!(take_address(&[4, 1, 2, 3]), None);
+        assert_eq!(take_address(&[5, 1, 2, 3, 4, 5, 0, 0]), None);
+    }
+}

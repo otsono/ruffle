@@ -1,0 +1,30 @@
+[package]
+name = "ruffle_net_proxy"
+authors.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+description = "A WebSocket proxy that gives Ruffle on the web TCP, TLS and UDP sockets"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ruffle_net_proxy"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+futures = { workspace = true }
+tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread", "io-util", "sync"] }
+tokio-native-tls = "0.3.1"
+tokio-tungstenite = "0.30.0"
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true
