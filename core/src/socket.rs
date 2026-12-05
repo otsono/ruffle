@@ -2,11 +2,13 @@ use crate::avm1::{
     Activation as Avm1Activation, ActivationIdentifier, ExecutionReason, Object as Avm1Object,
     globals::xml_socket::XmlSocket,
 };
+use crate::avm2::object::DatagramSocketObject;
 use crate::avm2::object::{CertificateStatus, EventObject, SocketObject};
 use crate::avm2::{Activation as Avm2Activation, Avm2};
 use crate::backend::navigator::NavigatorBackend;
 use crate::context::UpdateContext;
 use crate::string::AvmString;
+use std::net::SocketAddr;
 
 use async_channel::{Receiver, Sender, unbounded};
 use gc_arena::Collect;
@@ -19,6 +21,7 @@ use std::{
 
 new_key_type! {
     pub struct SocketHandle;
+    pub struct DatagramHandle;
 }
 
 #[derive(Copy, Clone, Collect)]
@@ -60,6 +63,8 @@ pub enum SocketAction {
     Connect(SocketHandle, ConnectionState),
     Data(SocketHandle, Vec<u8>),
     Close(SocketHandle),
+    /// A datagram socket received a datagram from an address.
+    Datagram(DatagramHandle, SocketAddr, Vec<u8>),
 }
 
 /// Manages the collection of Sockets.
@@ -72,6 +77,26 @@ pub struct Sockets<'gc> {
     receiver: Receiver<SocketAction>,
     #[collect(require_static)]
     sender: Sender<SocketAction>,
+
+    datagrams: SlotMap<DatagramHandle, Datagram<'gc>>,
+}
+
+/// The native side of a `DatagramSocket` object.
+#[derive(Collect)]
+#[collect(no_drop)]
+struct Datagram<'gc> {
+    object: DatagramSocketObject<'gc>,
+    #[collect(require_static)]
+    outgoing: Sender<(SocketAddr, Vec<u8>)>,
+    /// Whether `receive()` was called. Datagrams received before that are dropped.
+    receiving: bool,
+    /// The address the socket is bound to.
+    #[collect(require_static)]
+    local: SocketAddr,
+    /// The address the socket is connected to. Datagrams from anywhere else
+    /// are dropped.
+    #[collect(require_static)]
+    remote: Option<SocketAddr>,
 }
 
 impl<'gc> Sockets<'gc> {
@@ -82,7 +107,68 @@ impl<'gc> Sockets<'gc> {
             sockets: SlotMap::with_key(),
             receiver,
             sender,
+            datagrams: SlotMap::with_key(),
         }
+    }
+
+    /// Binds a datagram socket for a `DatagramSocket` object. Returns `false`
+    /// if the backend could not bind it.
+    pub fn bind_datagram(
+        &mut self,
+        backend: &mut dyn NavigatorBackend,
+        object: DatagramSocketObject<'gc>,
+        address: SocketAddr,
+    ) -> bool {
+        let (outgoing, outgoing_receiver) = unbounded();
+        let handle = self.datagrams.insert(Datagram {
+            object,
+            outgoing,
+            receiving: false,
+            local: address,
+            remote: None,
+        });
+        match backend.bind_datagram_socket(address, handle, outgoing_receiver, self.sender.clone())
+        {
+            Some(local) => {
+                self.datagrams[handle].local = local;
+                object.set_handle(Some(handle));
+                true
+            }
+            None => {
+                self.datagrams.remove(handle);
+                false
+            }
+        }
+    }
+
+    pub fn receive_datagrams(&mut self, handle: DatagramHandle) {
+        if let Some(datagram) = self.datagrams.get_mut(handle) {
+            datagram.receiving = true;
+        }
+    }
+
+    pub fn connect_datagram(&mut self, handle: DatagramHandle, remote: SocketAddr) {
+        if let Some(datagram) = self.datagrams.get_mut(handle) {
+            datagram.remote = Some(remote);
+        }
+    }
+
+    pub fn send_datagram(&self, handle: DatagramHandle, to: SocketAddr, data: Vec<u8>) {
+        if let Some(datagram) = self.datagrams.get(handle) {
+            let _ = datagram.outgoing.try_send((to, data));
+        }
+    }
+
+    pub fn close_datagram(&mut self, handle: DatagramHandle) {
+        // Dropping the sender ends the backend's task.
+        if let Some(datagram) = self.datagrams.remove(handle) {
+            datagram.object.set_handle(None);
+        }
+    }
+
+    /// The address a datagram socket is bound to.
+    pub fn datagram_address(&self, handle: DatagramHandle) -> Option<SocketAddr> {
+        self.datagrams.get(handle).map(|datagram| datagram.local)
     }
 
     pub fn connect_avm2(
@@ -168,6 +254,7 @@ impl<'gc> Sockets<'gc> {
     }
 
     pub fn close_all(&mut self) {
+        self.datagrams.clear();
         for (_, socket) in self.sockets.drain() {
             Self::close_internal(socket);
         }
@@ -407,6 +494,26 @@ impl<'gc> Sockets<'gc> {
                             );
                         }
                     }
+                }
+                SocketAction::Datagram(handle, from, data) => {
+                    let Some(datagram) = context.sockets.datagrams.get(handle) else {
+                        // The socket was closed.
+                        continue;
+                    };
+                    // Datagrams received before `receive()` are dropped.
+                    if !datagram.receiving {
+                        continue;
+                    }
+                    // NOTE: As in AIR 29, a connected socket hears its remote address only.
+                    if datagram.remote.is_some_and(|remote| remote != from) {
+                        continue;
+                    }
+                    let (object, local) = (datagram.object, datagram.local);
+
+                    let mut activation = Avm2Activation::from_nothing(context);
+                    let event =
+                        EventObject::datagram_socket_data_event(&mut activation, from, local, data);
+                    Avm2::dispatch_event(activation.context, event, object.into());
                 }
             }
         }
