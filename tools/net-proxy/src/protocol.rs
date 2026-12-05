@@ -12,7 +12,18 @@
 //! | 0x03 | both   | Datagram: the far address, then the payload         |
 //! | 0x7f | proxy  | Error: a message in UTF-8. The socket is closed.    |
 //!
+//! | 0x10 | proxy  | Peer: a far address, then 1 to offer or 0 to wait    |
+//! | 0x11 | both   | Signal: a port, then signalling data in UTF-8       |
+//!
 //! The client sends Bind first. Nothing else is accepted before it.
+//!
+//! When a datagram socket receives a datagram from another datagram socket
+//! of the same proxy, the proxy sends Peer with the address the datagram came
+//! from. The two clients can then open a direct link, such as a WebRTC data
+//! channel, and stop using the proxy for each other's datagrams. Signal
+//! carries what they need to exchange for that: the port is the far socket's
+//! when sent, and the socket's it came from when received. The client with
+//! the lower port makes the offer.
 //!
 //! A listening socket uses the same framing, with these messages. A
 //! connection is named by a 32-bit number, in big-endian.
@@ -36,6 +47,8 @@ pub const LISTEN: u8 = 0x04;
 pub const ACCEPTED: u8 = 0x05;
 pub const DATA: u8 = 0x06;
 pub const CLOSED: u8 = 0x07;
+pub const PEER: u8 = 0x10;
+pub const SIGNAL: u8 = 0x11;
 pub const ERROR: u8 = 0x7f;
 
 pub fn put_address(out: &mut Vec<u8>, address: SocketAddr) {

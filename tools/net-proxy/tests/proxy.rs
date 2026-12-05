@@ -1,6 +1,7 @@
 use futures::{SinkExt, StreamExt};
 use ruffle_net_proxy::protocol::{
-    ACCEPTED, BIND, CLOSED, DATA, DATAGRAM, LISTEN, RESOLVE, put_address, take_address,
+    ACCEPTED, BIND, CLOSED, DATA, DATAGRAM, LISTEN, PEER, RESOLVE, SIGNAL, put_address,
+    take_address,
 };
 use ruffle_net_proxy::{Config, serve};
 use std::net::SocketAddr;
@@ -91,10 +92,30 @@ async fn two_clients_reach_each_other() {
     datagram.extend_from_slice(b"hello");
     send(&mut a, datagram).await;
 
+    // The proxy says that the datagram comes from one of its own sockets,
+    // and which of the two is to make the offer for a direct link.
+    let peer = next_binary(&mut b).await;
+    assert_eq!(peer[0], PEER);
+    let (from, role) = take_address(&peer[1..]).unwrap();
+    assert_eq!(from, a_address);
+    assert_eq!(role, [u8::from(b_address.port() < a_address.port())]);
+
     let received = next_binary(&mut b).await;
+    assert_eq!(received[0], DATAGRAM);
     let (from, payload) = take_address(&received[1..]).unwrap();
     assert_eq!(from, a_address);
     assert_eq!(payload, b"hello");
+
+    // Signalling goes to the socket with the port it names, and arrives with
+    // the port of the socket it came from.
+    let mut signal = vec![SIGNAL];
+    signal.extend_from_slice(&a_address.port().to_be_bytes());
+    signal.extend_from_slice(b"an offer");
+    send(&mut b, signal).await;
+    let received = next_binary(&mut a).await;
+    assert_eq!(received[0], SIGNAL);
+    assert_eq!(received[1..3], b_address.port().to_be_bytes());
+    assert_eq!(&received[3..], b"an offer");
 }
 
 #[tokio::test]

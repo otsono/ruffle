@@ -18,11 +18,12 @@ pub mod protocol;
 
 use futures::{SinkExt, StreamExt};
 use protocol::{
-    ACCEPTED, BIND, CLOSED, DATA, DATAGRAM, ERROR, LISTEN, RESOLVE, put_address, take_address,
+    ACCEPTED, BIND, CLOSED, DATA, DATAGRAM, ERROR, LISTEN, PEER, RESOLVE, SIGNAL, put_address,
+    take_address,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio_tungstenite::WebSocketStream;
@@ -67,6 +68,10 @@ impl Config {
     }
 }
 
+/// The datagram sockets the proxy has open, by port, with a way to send a
+/// message to the client of each.
+type DatagramSockets = Arc<Mutex<HashMap<u16, tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>>;
+
 enum Route {
     Tcp { host: String, port: u16, tls: bool },
     Udp,
@@ -89,13 +94,15 @@ fn parse_route(path: &str) -> Option<Route> {
 
 /// Accepts connections on `listener` until it fails.
 pub async fn serve(listener: TcpListener, config: Arc<Config>) {
+    let sockets = DatagramSockets::default();
     loop {
         let Ok((stream, from)) = listener.accept().await else {
             return;
         };
         let config = config.clone();
+        let sockets = sockets.clone();
         tokio::spawn(async move {
-            if let Err(error) = handle(stream, &config).await {
+            if let Err(error) = handle(stream, &config, sockets).await {
                 tracing::debug!("Connection from {from} ended: {error}");
             }
         });
@@ -106,7 +113,11 @@ pub async fn serve(listener: TcpListener, config: Arc<Config>) {
     clippy::result_large_err,
     reason = "the callback's signature is tungstenite's"
 )]
-async fn handle(stream: TcpStream, config: &Config) -> anyhow::Result<()> {
+async fn handle(
+    stream: TcpStream,
+    config: &Config,
+    sockets: DatagramSockets,
+) -> anyhow::Result<()> {
     let mut route = None;
     let callback = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
         let origin = request
@@ -149,7 +160,7 @@ async fn handle(stream: TcpStream, config: &Config) -> anyhow::Result<()> {
                 forward_stream(ws, stream).await
             }
         }
-        Route::Udp => datagram_socket(ws, config).await,
+        Route::Udp => datagram_socket(ws, config, sockets).await,
         Route::Listen => listening_socket(ws).await,
     }
 }
@@ -188,7 +199,11 @@ fn route_address() -> Option<IpAddr> {
     Some(probe.local_addr().ok()?.ip())
 }
 
-async fn datagram_socket(ws: WebSocketStream<TcpStream>, config: &Config) -> anyhow::Result<()> {
+async fn datagram_socket(
+    ws: WebSocketStream<TcpStream>,
+    config: &Config,
+    sockets: DatagramSockets,
+) -> anyhow::Result<()> {
     let (mut ws_write, mut ws_read) = ws.split();
 
     let socket = loop {
@@ -227,14 +242,39 @@ async fn datagram_socket(ws: WebSocketStream<TcpStream>, config: &Config) -> any
     } else {
         vec![route_address().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))]
     };
-    for ip in reachable {
+    for &ip in &reachable {
         put_address(&mut bound, SocketAddr::new(ip, local.port()));
     }
     ws_write.send(Message::Binary(bound.into())).await?;
 
+    // The addresses a datagram from another socket of this proxy comes from.
+    let mut own: HashSet<IpAddr> = reachable.into_iter().collect();
+    own.extend(route_address());
+    let is_own = |ip: IpAddr| ip.is_loopback() || own.contains(&ip);
+    // The sockets of this proxy that this one's client was told about.
+    let mut introduced: HashSet<u16> = HashSet::new();
+    let (to_client, mut for_client) = tokio::sync::mpsc::unbounded_channel();
+    sockets
+        .lock()
+        .expect("no panics while locked")
+        .insert(local.port(), to_client);
+    // Takes the socket off the list when this function returns.
+    struct Registered(DatagramSockets, u16);
+    impl Drop for Registered {
+        fn drop(&mut self) {
+            if let Ok(mut sockets) = self.0.lock() {
+                sockets.remove(&self.1);
+            }
+        }
+    }
+    let _registered = Registered(sockets.clone(), local.port());
+
     let mut buffer = vec![0; 65536];
     loop {
         tokio::select! {
+            Some(message) = for_client.recv() => {
+                ws_write.send(Message::Binary(message.into())).await?;
+            }
             message = ws_read.next() => {
                 let data = match message {
                     Some(Ok(Message::Binary(data))) => data,
@@ -246,6 +286,16 @@ async fn datagram_socket(ws: WebSocketStream<TcpStream>, config: &Config) -> any
                         if let Some((to, payload)) = take_address(rest) {
                             // An error here only concerns this datagram.
                             let _ = socket.send_to(payload, to).await;
+                        }
+                    }
+                    Some((&SIGNAL, rest)) if rest.len() >= 2 => {
+                        let port = u16::from_be_bytes([rest[0], rest[1]]);
+                        let mut signal = vec![SIGNAL];
+                        signal.extend_from_slice(&local.port().to_be_bytes());
+                        signal.extend_from_slice(&rest[2..]);
+                        let sockets = sockets.lock().expect("no panics while locked");
+                        if let Some(far) = sockets.get(&port) {
+                            let _ = far.send(signal);
                         }
                     }
                     Some((&RESOLVE, rest)) if rest.len() >= 2 => {
@@ -270,6 +320,18 @@ async fn datagram_socket(ws: WebSocketStream<TcpStream>, config: &Config) -> any
             received = socket.recv_from(&mut buffer) => {
                 // An error here only concerns a single datagram.
                 if let Ok((len, from)) = received {
+                    let from_own_socket = from.port() != local.port()
+                        && is_own(from.ip())
+                        && sockets
+                            .lock()
+                            .expect("no panics while locked")
+                            .contains_key(&from.port());
+                    if from_own_socket && introduced.insert(from.port()) {
+                        let mut peer = vec![PEER];
+                        put_address(&mut peer, from);
+                        peer.push(u8::from(local.port() < from.port()));
+                        ws_write.send(Message::Binary(peer.into())).await?;
+                    }
                     let mut message = vec![DATAGRAM];
                     put_address(&mut message, from);
                     message.extend_from_slice(&buffer[..len]);

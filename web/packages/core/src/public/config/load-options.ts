@@ -754,6 +754,18 @@ export interface BaseLoadOptions {
     datagramProxy?: string | null;
 
     /**
+     * The URLs of the STUN or TURN servers for direct links between datagram sockets.
+     *
+     * When two players use the same datagram proxy and their sockets send
+     * to each other, Ruffle connects the two browsers directly with WebRTC
+     * and stops sending those datagrams through the proxy. Without a STUN
+     * server, that only works between browsers on the same network.
+     *
+     * @default []
+     */
+    datagramIceServers?: Array<string>;
+
+    /**
      * The URL of a WebSocket proxy for listening TCP sockets.
      *
      * A browser cannot accept connections. When a SWF uses an AIR
