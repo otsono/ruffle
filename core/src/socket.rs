@@ -300,10 +300,13 @@ impl<'gc> Sockets<'gc> {
         let mut arrived = vec![];
         for datagram in context.sockets.datagrams.iter_mut().flatten() {
             while let Ok(event) = datagram.events.try_recv() {
-                let DatagramEvent::Received { from, data } = event;
-                // What arrives before `receive()` is dropped.
-                if datagram.receiving {
-                    arrived.push((datagram.object, datagram.local, from, data));
+                match event {
+                    DatagramEvent::Received { from, data } if datagram.receiving => {
+                        arrived.push((datagram.object, datagram.local, from, data));
+                    }
+                    // Nothing else comes from a socket that is already bound,
+                    // and what arrives before `receive()` is dropped.
+                    _ => {}
                 }
             }
         }
