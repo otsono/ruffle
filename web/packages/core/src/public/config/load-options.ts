@@ -740,6 +740,31 @@ export interface BaseLoadOptions {
     socketProxy?: Array<SocketProxy>;
 
     /**
+     * The URL of a WebSocket proxy for datagram (UDP) sockets.
+     *
+     * A browser cannot open a UDP socket. When a SWF uses one, for example
+     * by connecting a NetConnection to an `rtmfp://` address or by using an
+     * AIR DatagramSocket, Ruffle opens a WebSocket to this URL and sends
+     * and receives the datagrams through it.
+     *
+     * When not set, datagram sockets fail gracefully.
+     *
+     * @default null
+     */
+    datagramProxy?: string | null;
+
+    /**
+     * The application descriptor of the AIR application being played: the
+     * text of the `META-INF/AIR/application.xml` file of its package.
+     *
+     * It is what `NativeApplication.applicationDescriptor` returns, which
+     * content uses to read its own version, for example.
+     *
+     * @default null
+     */
+    airApplicationDescriptor?: string | null;
+
+    /**
      * An array of font URLs to eagerly load and provide to Ruffle.
      *
      * These will be fetched by the browser as part of the loading of Flash content, which may slow down load times.

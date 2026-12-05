@@ -7,8 +7,8 @@ use gloo_net::websocket::{Message, futures::WebSocket};
 use js_sys::{Array, Promise, RegExp, Uint8Array};
 use ruffle_core::Player;
 use ruffle_core::backend::navigator::{
-    ErrorResponse, NavigationMethod, NavigatorBackend, OwnedFuture, Request, SuccessResponse,
-    async_return, create_fetch_error, create_specific_fetch_error, get_encoding,
+    DatagramEvent, ErrorResponse, NavigationMethod, NavigatorBackend, OwnedFuture, Request,
+    SuccessResponse, async_return, create_fetch_error, create_specific_fetch_error, get_encoding,
 };
 use ruffle_core::config::NetworkingAccessMode;
 use ruffle_core::indexmap::IndexMap;
@@ -17,6 +17,7 @@ use ruffle_core::socket::{ConnectionState, SocketAction, SocketHandle};
 use ruffle_core::swf::Encoding;
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -57,8 +58,67 @@ pub struct WebNavigatorBackend {
     base_url: Option<Url>,
     open_url_mode: OpenUrlMode,
     socket_proxies: Vec<SocketProxy>,
+    datagram_proxy: Option<String>,
     credential_allow_list: Vec<String>,
     player: Weak<Mutex<Player>>,
+}
+
+/// The messages of a datagram socket carried over a WebSocket, as the proxy
+/// in `tools/net-proxy` defines them. Each starts with one of these bytes.
+mod datagram_proxy {
+    use super::*;
+
+    pub const BIND: u8 = 0x01;
+    pub const RESOLVE: u8 = 0x02;
+    pub const DATAGRAM: u8 = 0x03;
+
+    /// Writes an address: its length (4 or 16), the address, and the port.
+    pub fn put_address(out: &mut Vec<u8>, address: SocketAddr) {
+        match address.ip() {
+            IpAddr::V4(ip) => {
+                out.push(4);
+                out.extend_from_slice(&ip.octets());
+            }
+            IpAddr::V6(ip) => {
+                out.push(16);
+                out.extend_from_slice(&ip.octets());
+            }
+        }
+        out.extend_from_slice(&address.port().to_be_bytes());
+    }
+
+    /// Reads an address from the start of `data`, returning it and the rest.
+    pub fn take_address(data: &[u8]) -> Option<(SocketAddr, &[u8])> {
+        let (&len, data) = data.split_first()?;
+        let len = usize::from(len);
+        if data.len() < len + 2 {
+            return None;
+        }
+        let ip = match len {
+            4 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&data[..4]).ok()?)),
+            16 => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&data[..16]).ok()?)),
+            _ => return None,
+        };
+        let port = u16::from_be_bytes([data[len], data[len + 1]]);
+        Some((SocketAddr::new(ip, port), &data[len + 2..]))
+    }
+
+    /// Waits for the next binary message that starts with `kind`.
+    pub async fn expect(
+        ws_read: &mut (
+                 impl StreamExt<Item = Result<Message, gloo_net::websocket::WebSocketError>> + Unpin
+             ),
+        kind: u8,
+    ) -> Option<Vec<u8>> {
+        loop {
+            match ws_read.next().await? {
+                Ok(Message::Bytes(data)) if data.first() == Some(&kind) => return Some(data),
+                Ok(Message::Bytes(_)) => return None,
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
+    }
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -72,6 +132,7 @@ impl WebNavigatorBackend {
         log_subscriber: Arc<Layered<WASMLayer, Registry>>,
         open_url_mode: OpenUrlMode,
         socket_proxies: Vec<SocketProxy>,
+        datagram_proxy: Option<String>,
         credential_allow_list: Vec<String>,
     ) -> Self {
         let window = web_sys::window().expect("window()");
@@ -116,6 +177,7 @@ impl WebNavigatorBackend {
             log_subscriber,
             open_url_mode,
             socket_proxies,
+            datagram_proxy,
             credential_allow_list,
             player: Weak::new(),
         }
@@ -174,6 +236,119 @@ impl WebNavigatorBackend {
             break;
         }
         None
+    }
+}
+
+impl WebNavigatorBackend {
+    /// Opens a datagram socket on the datagram proxy, bound to `bind`.
+    ///
+    /// With a host to resolve, [DatagramEvent::Opened] or
+    /// [DatagramEvent::Failed] is sent before anything else. Without one,
+    /// [DatagramEvent::Opened] reports the bound address, and nothing is
+    /// sent if the proxy cannot bind the socket.
+    ///
+    /// Returns `false` if there is no proxy to open it on.
+    fn proxy_datagram_socket(
+        &mut self,
+        bind: SocketAddr,
+        resolve: Option<(String, u16)>,
+        outgoing: Receiver<(SocketAddr, Vec<u8>)>,
+        events: Sender<DatagramEvent>,
+    ) -> bool {
+        use datagram_proxy::{BIND, DATAGRAM, RESOLVE, expect, put_address, take_address};
+
+        let Some(proxy_url) = self.datagram_proxy.clone() else {
+            tracing::warn!("Missing datagram proxy for a datagram socket");
+            return false;
+        };
+        let ws = match WebSocket::open(&proxy_url) {
+            Ok(ws) => ws,
+            Err(e) => {
+                tracing::error!("Failed to create WebSocket, reason {:?}", e);
+                return false;
+            }
+        };
+
+        let reports_failure = resolve.is_some();
+        self.spawn_future(Box::pin(async move {
+            let (mut ws_write, mut ws_read) = ws.split();
+
+            let opened = async {
+                let mut bind_message = vec![BIND];
+                put_address(&mut bind_message, bind);
+                ws_write.send(Message::Bytes(bind_message)).await.ok()?;
+                let bound = expect(&mut ws_read, BIND).await?;
+                let (local, mut rest) = take_address(&bound[1..])?;
+                let mut reachable = vec![];
+                while let Some((address, after)) = take_address(rest) {
+                    reachable.push(address);
+                    rest = after;
+                }
+
+                let Some((host, port)) = resolve else {
+                    let remote = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+                    return Some((remote, vec![local]));
+                };
+                let mut resolve_message = vec![RESOLVE];
+                resolve_message.extend_from_slice(&port.to_be_bytes());
+                resolve_message.extend_from_slice(host.as_bytes());
+                ws_write.send(Message::Bytes(resolve_message)).await.ok()?;
+                let resolved = expect(&mut ws_read, RESOLVE).await?;
+                let (remote, _) = take_address(&resolved[1..])?;
+                Some((remote, reachable))
+            };
+            let Some((remote, local)) = opened.await else {
+                tracing::warn!("Failed to open a datagram socket on {}", proxy_url);
+                if reports_failure {
+                    let _ = events.send(DatagramEvent::Failed).await;
+                }
+                return Ok(());
+            };
+            if events
+                .send(DatagramEvent::Opened { remote, local })
+                .await
+                .is_err()
+            {
+                return Ok(());
+            }
+
+            loop {
+                match future::select(ws_read.next(), std::pin::pin!(outgoing.recv())).await {
+                    Either::Left((Some(Ok(Message::Bytes(data))), _)) => {
+                        if data.first() != Some(&DATAGRAM) {
+                            continue;
+                        }
+                        if let Some((from, payload)) = take_address(&data[1..]) {
+                            let event = DatagramEvent::Received {
+                                from,
+                                data: payload.to_vec(),
+                            };
+                            if events.send(event).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Either::Left((Some(Ok(_)), _)) => {}
+                    Either::Right((Ok((to, payload)), _)) => {
+                        let mut message = vec![DATAGRAM];
+                        put_address(&mut message, to);
+                        message.extend_from_slice(&payload);
+                        if ws_write.send(Message::Bytes(message)).await.is_err() {
+                            break;
+                        }
+                    }
+                    // The proxy closed the WebSocket, or the socket was closed.
+                    _ => break,
+                }
+            }
+
+            let ws = ws_write
+                .reunite(ws_read)
+                .expect("both originate from the same websocket");
+            let _ = ws.close(None, None);
+            Ok(())
+        }));
+        true
     }
 }
 
@@ -489,6 +664,31 @@ impl NavigatorBackend for WebNavigatorBackend {
         }
 
         url
+    }
+
+    fn open_datagram_socket(
+        &mut self,
+        host: String,
+        port: u16,
+        outgoing: Receiver<(SocketAddr, Vec<u8>)>,
+        events: Sender<DatagramEvent>,
+    ) {
+        let any = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+        if !self.proxy_datagram_socket(any, Some((host, port)), outgoing, events.clone()) {
+            let _ = events.try_send(DatagramEvent::Failed);
+        }
+    }
+
+    fn bind_datagram_socket(
+        &mut self,
+        address: SocketAddr,
+        outgoing: Receiver<(SocketAddr, Vec<u8>)>,
+        events: Sender<DatagramEvent>,
+    ) -> Option<SocketAddr> {
+        // NOTE: The proxy binds the socket asynchronously, so the address that
+        // was asked for is returned. The proxy reports the bound one later.
+        self.proxy_datagram_socket(address, None, outgoing, events)
+            .then_some(address)
     }
 
     fn connect_socket(

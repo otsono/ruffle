@@ -304,8 +304,14 @@ impl<'gc> Sockets<'gc> {
                     DatagramEvent::Received { from, data } if datagram.receiving => {
                         arrived.push((datagram.object, datagram.local, from, data));
                     }
-                    // A bound socket sends no other event, and datagrams received before
-                    // `receive()` are dropped.
+                    // A backend that binds asynchronously reports the bound address
+                    // once it is known.
+                    DatagramEvent::Opened { local, .. } => {
+                        if let Some(&local) = local.first() {
+                            datagram.local = local;
+                        }
+                    }
+                    // Datagrams received before `receive()` are dropped.
                     _ => {}
                 }
             }

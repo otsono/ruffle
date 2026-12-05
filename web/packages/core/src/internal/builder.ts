@@ -114,6 +114,15 @@ export function configureBuilder(
         }
     }
 
+    if (isExplicit(config.datagramProxy)) {
+        builder.setDatagramProxy(config.datagramProxy ?? undefined);
+    }
+    if (isExplicit(config.airApplicationDescriptor)) {
+        builder.setAirApplicationDescriptor(
+            config.airApplicationDescriptor ?? undefined,
+        );
+    }
+
     if (isExplicit(config.gamepadButtonMapping)) {
         for (const [button, keyCode] of Object.entries(
             config.gamepadButtonMapping,

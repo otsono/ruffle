@@ -23,6 +23,10 @@ struct Opt {
     #[clap(long)]
     udp: bool,
 
+    /// Allow listening TCP sockets.
+    #[clap(long)]
+    listen_sockets: bool,
+
     /// A web origin that may use the proxy, like `https://example.com`. Can
     /// be given more than once. `*` allows any.
     #[clap(long = "origin", value_name = "ORIGIN")]
@@ -44,6 +48,7 @@ async fn main() -> anyhow::Result<()> {
     let config = Config {
         allow_tcp: opt.allow_tcp,
         allow_udp: opt.udp,
+        allow_listen: opt.listen_sockets,
         origins: opt.origins,
         advertise: opt.advertise,
     };

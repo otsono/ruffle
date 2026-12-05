@@ -13,12 +13,29 @@
 //! | 0x7f | proxy  | Error: a message in UTF-8. The socket is closed.    |
 //!
 //! The client sends Bind first. Nothing else is accepted before it.
+//!
+//! A listening socket uses the same framing, with these messages. A
+//! connection is named by a 32-bit number, in big-endian.
+//!
+//! | Type | From   | Content                                             |
+//! |------|--------|-----------------------------------------------------|
+//! | 0x01 | client | Bind: the local address to bind (port 0 for any)    |
+//! | 0x01 | proxy  | Bound: the bound address                            |
+//! | 0x04 | client | Listen: start accepting connections                 |
+//! | 0x05 | proxy  | Accepted: a connection, its local and remote address|
+//! | 0x06 | both   | Data: a connection, then bytes of its stream        |
+//! | 0x07 | both   | Closed: a connection that was closed                |
+//! | 0x7f | proxy  | Error: a message in UTF-8. The socket is closed.    |
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 pub const BIND: u8 = 0x01;
 pub const RESOLVE: u8 = 0x02;
 pub const DATAGRAM: u8 = 0x03;
+pub const LISTEN: u8 = 0x04;
+pub const ACCEPTED: u8 = 0x05;
+pub const DATA: u8 = 0x06;
+pub const CLOSED: u8 = 0x07;
 pub const ERROR: u8 = 0x7f;
 
 pub fn put_address(out: &mut Vec<u8>, address: SocketAddr) {

@@ -53,6 +53,8 @@ export const DEFAULT_CONFIG: Required<BaseLoadOptions> = {
     allowNetworking: NetworkingAccessMode.All,
     openInNewTab: null,
     socketProxy: [],
+    datagramProxy: null,
+    airApplicationDescriptor: null,
     fontSources: [],
     defaultFonts: {},
     credentialAllowList: [],

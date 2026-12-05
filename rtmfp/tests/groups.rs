@@ -1,216 +1,16 @@
 //! Connections joining a group through a server, entirely in memory.
 //!
-//! The server here is a minimal one written for these tests: it accepts
-//! connections, tells one member of a group about each new member, and
-//! redirects a peer lookup to the address of that peer.
+//! The server is the minimal one in `common/server.rs`.
 
-use ruffle_rtmfp::amf0::{self, Value};
-use ruffle_rtmfp::connection::CONNECTION_FLOW;
-use ruffle_rtmfp::crypto::{self, DEFAULT_KEY, DhKey};
-use ruffle_rtmfp::session::{FlowMessage, Session};
-use ruffle_rtmfp::util::{Reader, put_chunk, put_u16, put_u32, put_vlu, put_vlu_bytes};
-use ruffle_rtmfp::{Config, Connection, Event, GroupId, Millis, Random};
-use std::collections::{HashMap, VecDeque};
+#[path = "common/server.rs"]
+mod server;
+
+use ruffle_rtmfp::amf0::Value;
+use ruffle_rtmfp::{Config, Connection, Event, GroupId, Millis};
+use server::{Server, random};
 use std::net::SocketAddr;
 
-const GROUP_FLOW: &[u8] = b"\x00GC";
 const SPECIFIER: &str = "G:027f0201010103010c050e74657374011b00";
-
-/// A deterministic source of bytes, different for each seed.
-fn random(seed: u64) -> Random {
-    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
-    Box::new(move |bytes: &mut [u8]| {
-        for byte in bytes {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            *byte = (state >> 24) as u8;
-        }
-    })
-}
-
-struct Member {
-    session: u32,
-    group: Vec<u8>,
-    /// The flow the member joined the group on.
-    flow: u64,
-}
-
-struct Server {
-    address: SocketAddr,
-    random: Random,
-    sessions: HashMap<u32, Session>,
-    /// The address of each connected peer.
-    peers: HashMap<[u8; 32], SocketAddr>,
-    members: Vec<Member>,
-    out: VecDeque<(SocketAddr, Vec<u8>)>,
-}
-
-impl Server {
-    fn new(address: SocketAddr) -> Self {
-        Self {
-            address,
-            random: random(1),
-            sessions: HashMap::new(),
-            peers: HashMap::new(),
-            members: vec![],
-            out: VecDeque::new(),
-        }
-    }
-
-    fn random_bytes<const N: usize>(&mut self) -> [u8; N] {
-        let mut bytes = [0; N];
-        (self.random)(&mut bytes);
-        bytes
-    }
-
-    fn send_startup(&mut self, to: SocketAddr, session_id: u32, kind: u8, payload: &[u8]) {
-        let mut packet = vec![0x0b];
-        put_u16(&mut packet, 0);
-        put_chunk(&mut packet, kind, payload);
-        self.out
-            .push_back((to, crypto::seal(&DEFAULT_KEY, session_id, &packet)));
-    }
-
-    fn handle_datagram(&mut self, from: SocketAddr, datagram: &[u8], now: Millis) {
-        let session_id = crypto::session_id(datagram).unwrap();
-        if let Some(session) = self.sessions.get_mut(&session_id) {
-            let packet = session.open(datagram).unwrap();
-            let received = session.receive(&packet, from, now).unwrap();
-            for message in received.messages {
-                self.message(session_id, message);
-            }
-            return;
-        }
-
-        let packet = crypto::open(&DEFAULT_KEY, datagram).unwrap();
-        let mut reader = Reader::new(&packet);
-        reader.bytes(3).unwrap();
-        let kind = reader.u8().unwrap();
-        let len = reader.u16().unwrap();
-        let mut payload = Reader::new(reader.bytes(usize::from(len)).unwrap());
-        match kind {
-            0x30 => {
-                let mut discriminator = Reader::new(payload.vlu_bytes().unwrap());
-                let tag = payload.bytes(16).unwrap();
-                let mut option = Reader::new(discriminator.vlu_bytes().unwrap());
-                if option.vlu() == Some(0x0f) {
-                    // A lookup of a peer: redirect it to the peer's address.
-                    let peer_id: [u8; 32] = option.rest().try_into().unwrap();
-                    if let Some(SocketAddr::V4(address)) = self.peers.get(&peer_id).copied() {
-                        let mut redirect = vec![];
-                        put_vlu_bytes(&mut redirect, tag);
-                        redirect.push(0x02);
-                        redirect.extend_from_slice(&address.ip().octets());
-                        put_u16(&mut redirect, address.port());
-                        self.send_startup(from, 0, 0x71, &redirect);
-                    }
-                } else {
-                    // A hello for the server: answer with a cookie and a
-                    // certificate that holds no key.
-                    let cookie = self.random_bytes::<64>();
-                    let mut answer = vec![];
-                    put_vlu_bytes(&mut answer, tag);
-                    put_vlu_bytes(&mut answer, &cookie);
-                    answer.extend_from_slice(&[0x01, 0x0a]);
-                    self.send_startup(from, 0, 0x70, &answer);
-                }
-            }
-            0x38 => {
-                let far_id = payload.u32().unwrap();
-                let _cookie = payload.vlu_bytes().unwrap();
-                let far_certificate = payload.vlu_bytes().unwrap();
-                let far_component = payload.vlu_bytes().unwrap();
-                // The certificate is one option: a group number and a key.
-                let far_key = &far_certificate[far_certificate.len() - 128..];
-                let peer_id = crypto::sha256(far_certificate);
-
-                // The server's key only lasts for this session, so it is
-                // sent in the keying component.
-                let key = DhKey::new(&self.random_bytes::<128>());
-                let mut component = vec![];
-                put_vlu(&mut component, key.public.len() as u64 + 2);
-                component.extend_from_slice(&[0x0d, 0x02]);
-                component.extend_from_slice(&key.public);
-                component.extend_from_slice(&[0x41, 0x0e]);
-                component.extend_from_slice(&self.random_bytes::<64>());
-
-                let secret = key.shared_secret(far_key).unwrap();
-                let (encrypt, decrypt) = crypto::session_keys(&secret, &component, far_component);
-                let nonces = (
-                    crypto::hmac_sha256(&secret, &component),
-                    crypto::hmac_sha256(&secret, far_component),
-                );
-                let near_id = u32::from_be_bytes(self.random_bytes()) | 1;
-                let session = Session::new(
-                    near_id,
-                    far_id,
-                    from,
-                    encrypt,
-                    decrypt,
-                    true,
-                    Some(peer_id),
-                    nonces,
-                    now,
-                );
-                self.sessions.insert(near_id, session);
-                self.peers.insert(peer_id, from);
-
-                let mut answer = vec![];
-                put_u32(&mut answer, near_id);
-                put_vlu_bytes(&mut answer, &component);
-                answer.push(b'X');
-                self.send_startup(from, far_id, 0x78, &answer);
-            }
-            _ => panic!("unexpected startup chunk {kind:02x}"),
-        }
-    }
-
-    fn message(&mut self, session_id: u32, message: FlowMessage) {
-        if message.signature == CONNECTION_FLOW {
-            let values = amf0::read_all(&message.data[5..]);
-            if values[0].as_str() == Some("connect") {
-                let info = Value::Object(vec![(
-                    "code".to_string(),
-                    Value::String("NetConnection.Connect.Success".to_string()),
-                )]);
-                let mut result = vec![0x14, 0, 0, 0, 0];
-                amf0::write(&mut result, &Value::String("_result".to_string()));
-                amf0::write(&mut result, &Value::Number(1.0));
-                amf0::write(&mut result, &Value::Null);
-                amf0::write(&mut result, &info);
-                let session = self.sessions.get_mut(&session_id).unwrap();
-                let flow = session.open_flow(CONNECTION_FLOW, Some(message.flow));
-                session.send(flow, &result);
-            }
-        } else if message.signature == GROUP_FLOW {
-            assert_eq!(message.data[..3], [0x01, 0x21, 0x15]);
-            let group = message.data[3..].to_vec();
-            let peer_id = self.sessions[&session_id].peer_id.unwrap();
-
-            // Only one member is told about the new one. The others find it
-            // through the reports of their neighbors.
-            if let Some(member) = self.members.iter().find(|member| member.group == group) {
-                let mut notice = vec![0x0b];
-                notice.extend_from_slice(&peer_id);
-                let session = self.sessions.get_mut(&member.session).unwrap();
-                let flow = session.open_flow(GROUP_FLOW, Some(member.flow));
-                session.send(flow, &notice);
-            }
-            self.members.push(Member {
-                session: session_id,
-                group,
-                flow: message.flow,
-            });
-        }
-    }
-
-    fn handle_timeout(&mut self, now: Millis) {
-        for session in self.sessions.values_mut() {
-            session.transmit(now, &mut self.out);
-        }
-    }
-}
 
 /// A server and some connections, with the datagrams between them.
 struct Network {
@@ -375,8 +175,8 @@ fn members_the_server_did_not_introduce_meet_through_reports() {
     let c = network.connect();
     network.run_until(|network| network.clients.iter().all(|(_, c)| c.is_connected()));
 
-    // The server only tells the first member about each of the others, so
-    // the second and third have to learn of each other from its reports.
+    // The server only tells the newest member about each new one, so the
+    // first and third have to learn of each other from the second's reports.
     let group = network.join(a);
     network.join(b);
     network.join(c);

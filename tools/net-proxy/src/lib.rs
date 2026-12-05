@@ -8,6 +8,8 @@
 //!   option expects.
 //! - `/tls/<host>/<port>`: the same, with TLS between the proxy and the host.
 //! - `/udp`: a datagram socket, with the messages of [`protocol`].
+//! - `/listen`: a listening TCP socket and the connections it accepts, with
+//!   the messages of [`protocol`].
 //!
 //! The same program works as a relay run by a site and as a helper run on the
 //! player's own machine. Either way it only does what [`Config`] allows.
@@ -15,7 +17,10 @@
 pub mod protocol;
 
 use futures::{SinkExt, StreamExt};
-use protocol::{BIND, DATAGRAM, ERROR, RESOLVE, put_address, take_address};
+use protocol::{
+    ACCEPTED, BIND, CLOSED, DATA, DATAGRAM, ERROR, LISTEN, RESOLVE, put_address, take_address,
+};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -32,6 +37,8 @@ pub struct Config {
     /// Whether datagram sockets may be opened. They can send to any address,
     /// as peer-to-peer content needs.
     pub allow_udp: bool,
+    /// Whether listening TCP sockets may be opened.
+    pub allow_listen: bool,
     /// The web origins that may use the proxy, like `https://example.com`.
     /// `*` allows any. A client that sends no `Origin` header is not a web
     /// page, and is always allowed.
@@ -63,12 +70,14 @@ impl Config {
 enum Route {
     Tcp { host: String, port: u16, tls: bool },
     Udp,
+    Listen,
 }
 
 fn parse_route(path: &str) -> Option<Route> {
     let mut parts = path.trim_matches('/').split('/');
     match (parts.next()?, parts.next(), parts.next(), parts.next()) {
         ("udp", None, None, None) => Some(Route::Udp),
+        ("listen", None, None, None) => Some(Route::Listen),
         (kind @ ("tcp" | "tls"), Some(host), Some(port), None) => Some(Route::Tcp {
             host: host.to_string(),
             port: port.parse().ok()?,
@@ -116,6 +125,9 @@ async fn handle(stream: TcpStream, config: &Config) -> anyhow::Result<()> {
             Some(Route::Udp) if !config.allow_udp => {
                 return refuse(403, "Datagram sockets are not allowed");
             }
+            Some(Route::Listen) if !config.allow_listen => {
+                return refuse(403, "Listening sockets are not allowed");
+            }
             Some(Route::Tcp { host, port, .. }) if !config.tcp_allowed(&host, port) => {
                 return refuse(403, "This host is not allowed");
             }
@@ -138,6 +150,7 @@ async fn handle(stream: TcpStream, config: &Config) -> anyhow::Result<()> {
             }
         }
         Route::Udp => datagram_socket(ws, config).await,
+        Route::Listen => listening_socket(ws).await,
     }
 }
 
@@ -262,6 +275,139 @@ async fn datagram_socket(ws: WebSocketStream<TcpStream>, config: &Config) -> any
                     message.extend_from_slice(&buffer[..len]);
                     ws_write.send(Message::Binary(message.into())).await?;
                 }
+            }
+        }
+    }
+    let _ = ws_write.close().await;
+    Ok(())
+}
+
+/// What a task that reads an accepted connection reports.
+enum FromConnection {
+    Data(u32, Vec<u8>),
+    Closed(u32),
+}
+
+async fn listening_socket(ws: WebSocketStream<TcpStream>) -> anyhow::Result<()> {
+    let (mut ws_write, mut ws_read) = ws.split();
+
+    let listener = loop {
+        let Some(message) = ws_read.next().await else {
+            return Ok(());
+        };
+        let Message::Binary(data) = message? else {
+            continue;
+        };
+        let requested = match data.split_first() {
+            Some((&BIND, rest)) => take_address(rest).map(|(address, _)| address),
+            _ => None,
+        };
+        let bound = match requested {
+            Some(address) => TcpListener::bind(address).await.map_err(|e| e.to_string()),
+            None => Err("Expected a bind message".to_string()),
+        };
+        match bound {
+            Ok(listener) => break listener,
+            Err(error) => {
+                let mut message = vec![ERROR];
+                message.extend_from_slice(error.as_bytes());
+                ws_write.send(Message::Binary(message.into())).await?;
+                return Ok(());
+            }
+        }
+    };
+    let mut bound = vec![BIND];
+    put_address(&mut bound, listener.local_addr()?);
+    ws_write.send(Message::Binary(bound.into())).await?;
+
+    let mut listening = false;
+    let mut next_id = 0u32;
+    // The writing half of each connection. Dropping one closes the connection.
+    let mut connections: HashMap<u32, tokio::net::tcp::OwnedWriteHalf> = HashMap::new();
+    let (from_connections, mut reports) = tokio::sync::mpsc::unbounded_channel();
+    loop {
+        tokio::select! {
+            message = ws_read.next() => {
+                let data = match message {
+                    Some(Ok(Message::Binary(data))) => data,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => continue,
+                };
+                let Some((&kind, rest)) = data.split_first() else {
+                    continue;
+                };
+                if kind == LISTEN {
+                    listening = true;
+                    continue;
+                }
+                let Some(id) = rest.get(..4).and_then(|id| <[u8; 4]>::try_from(id).ok()) else {
+                    continue;
+                };
+                let id = u32::from_be_bytes(id);
+                match kind {
+                    DATA => {
+                        if let Some(write) = connections.get_mut(&id)
+                            && write.write_all(&rest[4..]).await.is_err()
+                        {
+                            connections.remove(&id);
+                        }
+                    }
+                    CLOSED => {
+                        connections.remove(&id);
+                    }
+                    _ => {}
+                }
+            }
+            accepted = listener.accept(), if listening => {
+                let Ok((stream, remote)) = accepted else {
+                    continue;
+                };
+                let id = next_id;
+                next_id += 1;
+                let mut message = vec![ACCEPTED];
+                message.extend_from_slice(&id.to_be_bytes());
+                put_address(&mut message, stream.local_addr()?);
+                put_address(&mut message, remote);
+                ws_write.send(Message::Binary(message.into())).await?;
+
+                let (mut read, write) = stream.into_split();
+                connections.insert(id, write);
+                let reports = from_connections.clone();
+                tokio::spawn(async move {
+                    let mut buffer = vec![0; 65536];
+                    loop {
+                        match read.read(&mut buffer).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(len) => {
+                                let data = buffer[..len].to_vec();
+                                if reports.send(FromConnection::Data(id, data)).is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    let _ = reports.send(FromConnection::Closed(id));
+                });
+            }
+            Some(report) = reports.recv() => {
+                let message = match report {
+                    FromConnection::Data(id, data) => {
+                        let mut message = vec![DATA];
+                        message.extend_from_slice(&id.to_be_bytes());
+                        message.extend_from_slice(&data);
+                        message
+                    }
+                    FromConnection::Closed(id) => {
+                        // If this end closed it first, the client already knows.
+                        if connections.remove(&id).is_none() {
+                            continue;
+                        }
+                        let mut message = vec![CLOSED];
+                        message.extend_from_slice(&id.to_be_bytes());
+                        message
+                    }
+                };
+                ws_write.send(Message::Binary(message.into())).await?;
             }
         }
     }

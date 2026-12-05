@@ -59,6 +59,8 @@ pub struct RuffleInstanceBuilder {
     pub(crate) open_url_mode: OpenUrlMode,
     pub(crate) allow_networking: NetworkingAccessMode,
     pub(crate) socket_proxy: Vec<SocketProxy>,
+    pub(crate) datagram_proxy: Option<String>,
+    pub(crate) air_application_descriptor: Option<String>,
     pub(crate) credential_allow_list: Vec<String>,
     pub(crate) player_runtime: PlayerRuntime,
     pub(crate) volume: f32,
@@ -99,6 +101,8 @@ impl Default for RuffleInstanceBuilder {
             open_url_mode: OpenUrlMode::Allow,
             allow_networking: NetworkingAccessMode::All,
             socket_proxy: vec![],
+            datagram_proxy: None,
+            air_application_descriptor: None,
             credential_allow_list: vec![],
             player_runtime: PlayerRuntime::FlashPlayer,
             volume: 1.0,
@@ -282,6 +286,16 @@ impl RuffleInstanceBuilder {
             port,
             proxy_url,
         })
+    }
+
+    #[wasm_bindgen(js_name = "setDatagramProxy")]
+    pub fn set_datagram_proxy(&mut self, value: Option<String>) {
+        self.datagram_proxy = value;
+    }
+
+    #[wasm_bindgen(js_name = "setAirApplicationDescriptor")]
+    pub fn set_air_application_descriptor(&mut self, value: Option<String>) {
+        self.air_application_descriptor = value;
     }
 
     #[wasm_bindgen(js_name = "setCredentialAllowList")]
@@ -653,6 +667,7 @@ impl RuffleInstanceBuilder {
             log_subscriber,
             self.open_url_mode,
             self.socket_proxy.clone(),
+            self.datagram_proxy.clone(),
             self.credential_allow_list.clone(),
         )
     }
@@ -708,6 +723,7 @@ impl RuffleInstanceBuilder {
             .with_max_execution_duration(self.max_execution_duration)
             .with_player_version(self.player_version)
             .with_player_runtime(self.player_runtime)
+            .with_air_application_descriptor(self.air_application_descriptor.clone())
             .with_allow_networking(self.allow_networking)
             .with_compatibility_rules(self.compatibility_rules.clone())
             .with_quality(self.quality)
