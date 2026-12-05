@@ -116,6 +116,27 @@ compares two dumps.
 
     cargo build --release -p ruffle_desktop --features portable_math
 
+**What Flash Player does, from the open-source VM (avmplus).** The files are
+`platform/win32/MathUtilsWin-inlines.h`, `platform/win32/MathUtilsWin.cpp`,
+`platform/unix/MathUtilsUnix-inlines.h` and `core/MathUtils.cpp`:
+
+| Function | Windows, 32-bit | Windows 64-bit, macOS, Linux |
+|---|---|---|
+| sin, cos, tan | C library | C library |
+| atan, atan2 | x87 `fpatan` | C library |
+| asin, acos | `atan2` with `sqrt(1 - x*x)` | C library |
+| log | x87 `fyl2x` | C library |
+| exp | x87 `f2xm1` and `fscale` | C library |
+| pow, whole exponent | repeated multiplication | repeated multiplication |
+| pow, other exponents | x87 `fyl2x`, `f2xm1`, `fscale` | C library |
+| sqrt, floor, ceil | exact everywhere | exact everywhere |
+
+So Flash Player itself does not give the same bits on every system: 32-bit
+Windows uses the processor's own instructions for half of these, and
+everything else uses that system's C library. Only the rows that are the same
+in both columns are the same for every player. Content that stays in step
+across systems cannot be depending on the rest bit for bit.
+
 That leaves an open choice of what "the same as Flash" means, and it cannot
 be settled from a Mac:
 
