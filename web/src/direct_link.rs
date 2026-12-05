@@ -14,7 +14,7 @@ use web_sys::{
     RtcPeerConnectionIceEvent, RtcSdpType, RtcSessionDescriptionInit,
 };
 
-/// What happens on a direct link, reported with the port of the far socket.
+/// What happens on a direct link, reported with the address of the far socket.
 pub enum LinkEvent {
     /// Signalling data to send to the far end through the proxy.
     Signal(String),
@@ -36,13 +36,12 @@ type Callbacks = Vec<Box<dyn std::any::Any>>;
 pub struct DirectLink {
     /// The address the far socket has on the proxy.
     pub address: SocketAddr,
-    port: u16,
     connection: RtcPeerConnection,
     channel: Option<RtcDataChannel>,
     open: bool,
     /// Signalling data from the far end, for the task that sets up the link.
     signals: Sender<String>,
-    events: Sender<(u16, LinkEvent)>,
+    events: Sender<(SocketAddr, LinkEvent)>,
     callbacks: Callbacks,
 }
 
@@ -75,15 +74,15 @@ fn stringify(object: &Object) -> Option<String> {
 /// Reports what happens on `channel`, and returns the callbacks doing it.
 fn watch_channel(
     channel: &RtcDataChannel,
-    port: u16,
-    events: &Sender<(u16, LinkEvent)>,
+    peer: SocketAddr,
+    events: &Sender<(SocketAddr, LinkEvent)>,
 ) -> Callbacks {
     channel.set_binary_type(RtcDataChannelType::Arraybuffer);
 
     let on_open = {
         let events = events.clone();
         Closure::<dyn FnMut()>::new(move || {
-            let _ = events.try_send((port, LinkEvent::Open));
+            let _ = events.try_send((peer, LinkEvent::Open));
         })
     };
     channel.set_onopen(Some(on_open.as_ref().unchecked_ref()));
@@ -92,7 +91,7 @@ fn watch_channel(
         let events = events.clone();
         Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             let data = Uint8Array::new(&event.data()).to_vec();
-            let _ = events.try_send((port, LinkEvent::Message(data)));
+            let _ = events.try_send((peer, LinkEvent::Message(data)));
         })
     };
     channel.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
@@ -100,7 +99,7 @@ fn watch_channel(
     let on_close = {
         let events = events.clone();
         Closure::<dyn FnMut()>::new(move || {
-            let _ = events.try_send((port, LinkEvent::Closed));
+            let _ = events.try_send((peer, LinkEvent::Closed));
         })
     };
     channel.set_onclose(Some(on_close.as_ref().unchecked_ref()));
@@ -115,9 +114,9 @@ impl DirectLink {
         address: SocketAddr,
         offer: bool,
         ice_servers: &[String],
-        events: &Sender<(u16, LinkEvent)>,
+        events: &Sender<(SocketAddr, LinkEvent)>,
     ) -> Option<Self> {
-        let port = address.port();
+        let peer = address;
         let configuration = RtcConfiguration::new();
         let servers = Array::new();
         for url in ice_servers {
@@ -146,7 +145,7 @@ impl DirectLink {
                         set(&signal, "sdpMLineIndex", &index.into());
                     }
                     if let Some(text) = stringify(&signal) {
-                        let _ = events.try_send((port, LinkEvent::Signal(text)));
+                        let _ = events.try_send((peer, LinkEvent::Signal(text)));
                     }
                 },
             )
@@ -160,13 +159,13 @@ impl DirectLink {
             init.set_ordered(false);
             init.set_max_retransmits(0);
             let created = connection.create_data_channel_with_data_channel_dict("datagrams", &init);
-            callbacks.extend(watch_channel(&created, port, events));
+            callbacks.extend(watch_channel(&created, peer, events));
             channel = Some(created);
         } else {
             let on_channel = {
                 let events = events.clone();
                 Closure::<dyn FnMut(RtcDataChannelEvent)>::new(move |event: RtcDataChannelEvent| {
-                    let _ = events.try_send((port, LinkEvent::Channel(event.channel())));
+                    let _ = events.try_send((peer, LinkEvent::Channel(event.channel())));
                 })
             };
             connection.set_ondatachannel(Some(on_channel.as_ref().unchecked_ref()));
@@ -188,7 +187,7 @@ impl DirectLink {
                     set(&signal, "type", &kind.into());
                     set(&signal, "sdp", &sdp.into());
                     if let Some(text) = stringify(&signal) {
-                        let _ = events.try_send((port, LinkEvent::Signal(text)));
+                        let _ = events.try_send((peer, LinkEvent::Signal(text)));
                     }
                 };
 
@@ -248,15 +247,14 @@ impl DirectLink {
                     Some(())
                 };
                 if setup.await.is_none() {
-                    tracing::warn!("Failed to set up a direct link to port {}", port);
-                    let _ = events.try_send((port, LinkEvent::Closed));
+                    tracing::warn!("Failed to set up a direct link to {}", peer);
+                    let _ = events.try_send((peer, LinkEvent::Closed));
                 }
             });
         }
 
         Some(Self {
             address,
-            port,
             connection,
             channel,
             open: false,
@@ -277,7 +275,7 @@ impl DirectLink {
             return;
         }
         self.callbacks
-            .extend(watch_channel(&channel, self.port, &self.events));
+            .extend(watch_channel(&channel, self.address, &self.events));
         self.channel = Some(channel);
     }
 
