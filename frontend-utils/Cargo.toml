@@ -18,6 +18,8 @@ fs = []
 navigator = ["fs", "dep:async-io", "dep:tokio"]
 ui = []
 freetype = ["ui", "dep:freetype-rs"]
+# Direct links over WebRTC between an RTMFP socket and Ruffle players in a browser.
+webrtc = ["navigator", "dep:str0m", "dep:serde_json"]
 
 # TLS backend for reqwest, chosen at compile time (native-tls wins if both are enabled).
 # Either way, root certificates come from the platform's trust store.
@@ -56,6 +58,8 @@ tokio-rustls = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
+str0m = { version = "0.26.0", default-features = false, features = ["rust-crypto"], optional = true }
+serde_json = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 freetype-rs = { version = "0.38.0", optional = true }
