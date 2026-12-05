@@ -211,7 +211,20 @@ pub fn run_inner_goto_frame<'gc>(
 
     *context.frame_phase = FramePhase::FrameScripts;
     // Most gotos leave no frame script to run, so don't walk the display list for those.
-    if context.pending_frame_scripts.is_pending() || !removed_frame_scripts.is_empty() {
+    let run_scripts =
+        context.pending_frame_scripts.is_pending() || !removed_frame_scripts.is_empty();
+    if !run_scripts && crate::display_object::movie_clip::check_skips().is_some() {
+        let mut work = crate::display_object::movie_clip::frame_script_work(stage.into());
+        OrphanManager::each_orphan_obj(context, |orphan, _| {
+            if work.is_none() {
+                work = crate::display_object::movie_clip::frame_script_work(orphan);
+            }
+        });
+        if let Some(work) = work {
+            crate::display_object::movie_clip::report_skip_mismatch("run_frame_scripts", work);
+        }
+    }
+    if run_scripts {
         let marks = context.pending_frame_scripts.marks();
 
         stage.run_frame_scripts(context);

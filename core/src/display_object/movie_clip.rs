@@ -2666,6 +2666,15 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
     fn construct_frame(self, context: &mut UpdateContext<'gc>) {
         // Nothing changed here since this clip and its children were last constructed.
         if self.base().frame_constructed() {
+            if check_skips().is_some()
+                && let Some(work) = construct_frame_work(
+                    self.into(),
+                    *context.frame_phase == FramePhase::Construct,
+                    context.pending_frame_scripts.is_pending(),
+                )
+            {
+                report_skip_mismatch("construct_frame", work);
+            }
             return;
         }
 
@@ -5172,4 +5181,154 @@ impl ClipEventHandler {
             action_data: SwfSlice::from(movie).to_subslice(swf_action.action_data),
         }
     }
+}
+
+// ---- rig only: checks that a skipped walk really had nothing to do ----
+
+/// `Some("panic")` or `Some("log")` when RUFFLE_CHECK_SKIPS asks for skipped walks to be verified.
+pub fn check_skips() -> Option<&'static str> {
+    // A web build has no environment to ask: it always checks, and reports to the console.
+    if cfg!(target_family = "wasm") {
+        return Some("log");
+    }
+    static MODE: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("RUFFLE_CHECK_SKIPS").as_deref() {
+        Ok("log") => Some("log"),
+        Ok(_) => Some("panic"),
+        Err(_) => None,
+    })
+}
+
+pub fn report_skip_mismatch(what: &str, why: String) {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if check_skips() == Some("panic") {
+        panic!("SKIP MISMATCH ({what}): {why}");
+    }
+    let line = format!(
+        "SKIP MISMATCH [{}] ({what}): {why}\n",
+        std::thread::current().name().unwrap_or("?")
+    );
+    if cfg!(target_family = "wasm") {
+        if n <= 200 || n % 1000 == 0 {
+            tracing::error!("{}", line.trim_end());
+        }
+        return;
+    }
+    if let Ok(path) = std::env::var("RUFFLE_CHECK_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    } else if n <= 40 || n % 1000 == 0 {
+        eprint!("{line}");
+    }
+}
+
+fn describe(object: DisplayObject<'_>) -> String {
+    match object.as_movie_clip() {
+        Some(mc) => format!(
+            "clip {:?} at frame {}",
+            mc.name().map(|n| n.to_string()),
+            mc.current_frame()
+        ),
+        None => format!("{:?}", object.name().map(|n| n.to_string())),
+    }
+}
+
+/// What a full `construct_frame` walk from `object` would still do, written as master does it.
+pub fn construct_frame_work<'gc>(
+    object: DisplayObject<'gc>,
+    construct_phase: bool,
+    scripts_flag: bool,
+) -> Option<String> {
+    if let Some(mc) = object.as_movie_clip() {
+        if mc.movie().is_action_script_3() && (mc.frames_loaded() >= 1 || mc.header_frames() == 0) {
+            if mc.0.object2.get().is_none() {
+                return Some(format!("unconstructed {}", describe(object)));
+            }
+            if mc.0.loop_queued() {
+                return Some(format!("loop queued on {}", describe(object)));
+            }
+            let is_load_frame = !mc.0.initialized();
+            if !(is_load_frame && mc.placed_by_avm2_script()) {
+                let running = mc.0.contains_flag(MovieClipFlags::RUNNING_CONSTRUCT_FRAME);
+                for child in mc.iter_render_list() {
+                    if child.object2().is_none() && (running || child.manual_frame_construct()) {
+                        continue;
+                    }
+                    if let Some(work) = construct_frame_work(child, construct_phase, scripts_flag) {
+                        return Some(format!("{work} < {}", describe(object)));
+                    }
+                }
+            }
+        }
+        if construct_phase {
+            let has_script = mc.has_frame_script(mc.0.current_frame.get());
+            if mc.has_pending_script() != has_script {
+                return Some(format!(
+                    "pending flag {} but script {} on {}",
+                    mc.has_pending_script(),
+                    has_script,
+                    describe(object)
+                ));
+            }
+            let frame = mc.0.queued_script_frame.get();
+            if !scripts_flag
+                && mc.has_pending_script()
+                && mc.last_queued_script_frame() != Some(frame)
+                && mc.has_frame_script(frame)
+            {
+                return Some(format!(
+                    "would flag a runnable script on {}",
+                    describe(object)
+                ));
+            }
+        }
+        None
+    } else if object.as_stage().is_some() || object.as_container().is_some() {
+        Some(format!(
+            "a container that is always walked: {}",
+            describe(object)
+        ))
+    } else if object.movie().is_action_script_3() && object.object2().is_none() {
+        Some(format!("unconstructed leaf {}", describe(object)))
+    } else {
+        None
+    }
+}
+
+/// What a full `run_frame_scripts` walk from `object` would do, written as master does it.
+pub fn frame_script_work<'gc>(object: DisplayObject<'gc>) -> Option<String> {
+    if let Some(mc) = object.as_movie_clip() {
+        let frame = mc.0.queued_script_frame.get();
+        if mc.0.object2.get().is_some()
+            && mc.has_pending_script()
+            && !mc.is_executing_avm2_frame_script()
+            && mc.last_queued_script_frame() != Some(frame)
+            && mc.has_frame_script(frame)
+        {
+            return Some(format!("a script to run on {}", describe(object)));
+        }
+        let queued = mc.0.queued_goto.take();
+        mc.0.queued_goto.set(queued);
+        if queued.is_some() {
+            return Some(format!("a queued goto on {}", describe(object)));
+        }
+    }
+    if let Some(button) = object.as_avm2_button() {
+        return button.frame_script_work_rig();
+    }
+    if let Some(container) = object.as_container() {
+        for child in container.iter_render_list() {
+            if let Some(work) = frame_script_work(child) {
+                return Some(format!("{work} < {}", describe(object)));
+            }
+        }
+    }
+    None
 }
