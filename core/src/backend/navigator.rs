@@ -22,6 +22,21 @@ use std::time::Duration;
 use swf::avm1::types::SendVarsMethod;
 use url::{ParseError, Url};
 
+/// A connection that a listening socket took in.
+#[derive(Debug)]
+pub struct AcceptedSocket {
+    /// The address of this end of the connection.
+    pub local: SocketAddr,
+    /// The address of the client.
+    pub remote: SocketAddr,
+    /// What is sent here is written to the client. Dropping it closes the
+    /// connection.
+    pub outgoing: Sender<Vec<u8>>,
+    /// What the client sends arrives here. It is closed when the client
+    /// closes the connection.
+    pub incoming: Receiver<Vec<u8>>,
+}
+
 /// What a datagram socket bound by [NavigatorBackend::bind_datagram_socket]
 /// has to say.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,6 +369,23 @@ pub trait NavigatorBackend: Any {
         _address: SocketAddr,
         _outgoing: Receiver<(SocketAddr, Vec<u8>)>,
         _events: Sender<DatagramEvent>,
+    ) -> Option<SocketAddr> {
+        None
+    }
+
+    /// Binds a socket that will listen for connections to a local address
+    /// (port 0 for any) and returns the address it is bound to. `None` if it
+    /// cannot be, or may not be.
+    ///
+    /// Listening starts when a backlog arrives on `start` (zero for the
+    /// system's own). Every connection taken in after that is sent on
+    /// `connections`. When the Sender of `start` is dropped then the socket
+    /// is closed and this task should end; connections already taken in live on.
+    fn bind_server_socket(
+        &mut self,
+        _address: SocketAddr,
+        _start: Receiver<i32>,
+        _connections: Sender<AcceptedSocket>,
     ) -> Option<SocketAddr> {
         None
     }

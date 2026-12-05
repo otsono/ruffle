@@ -5,8 +5,8 @@ use crate::avm1::{
 use crate::avm2::object::{CertificateStatus, EventObject, SocketObject};
 use crate::avm2::{Activation as Avm2Activation, Avm2};
 use crate::avm2::{Object as Avm2Object, Value as Avm2Value};
-use crate::backend::navigator::DatagramEvent;
 use crate::backend::navigator::NavigatorBackend;
+use crate::backend::navigator::{AcceptedSocket, DatagramEvent};
 use crate::context::UpdateContext;
 use crate::string::AvmString;
 use std::net::SocketAddr;
@@ -63,6 +63,9 @@ pub enum SocketAction {
     Connect(SocketHandle, ConnectionState),
     Data(SocketHandle, Vec<u8>),
     Close(SocketHandle),
+    /// The addresses of this end and of the far end of a connection, sent
+    /// before it is reported as connected.
+    Addresses(SocketHandle, SocketAddr, SocketAddr),
 }
 
 /// Manages the collection of Sockets.
@@ -79,6 +82,32 @@ pub struct Sockets<'gc> {
     /// The sockets of `DatagramSocket` objects, by the number each object
     /// knows its own by. A closed one leaves its place empty.
     datagrams: Vec<Option<Datagram<'gc>>>,
+
+    /// The sockets of `ServerSocket` objects, kept the same way.
+    servers: Vec<Option<Server<'gc>>>,
+
+    /// What arrives on the connections that listening sockets took in.
+    #[collect(require_static)]
+    inbound: Vec<(SocketHandle, Receiver<Vec<u8>>)>,
+
+    /// Actions held back for one update: see `update_sockets`.
+    #[collect(require_static)]
+    held: Vec<SocketAction>,
+}
+
+/// The socket behind a `ServerSocket` object.
+#[derive(Collect)]
+#[collect(no_drop)]
+struct Server<'gc> {
+    object: Avm2Object<'gc>,
+    /// Starts the listening. Dropping it closes the socket.
+    #[collect(require_static)]
+    start: Sender<i32>,
+    #[collect(require_static)]
+    connections: Receiver<AcceptedSocket>,
+    /// The address the socket is bound to.
+    #[collect(require_static)]
+    local: SocketAddr,
 }
 
 /// The socket behind a `DatagramSocket` object.
@@ -106,7 +135,117 @@ impl<'gc> Sockets<'gc> {
             receiver,
             sender,
             datagrams: vec![],
+            servers: vec![],
+            inbound: vec![],
+            held: vec![],
         }
+    }
+
+    /// Binds a listening socket for a `ServerSocket` object, returning the
+    /// number to know it by. `None` if the backend could not bind it.
+    pub fn bind_server(
+        &mut self,
+        backend: &mut dyn NavigatorBackend,
+        object: Avm2Object<'gc>,
+        address: SocketAddr,
+    ) -> Option<usize> {
+        let (start, start_receiver) = unbounded();
+        let (connections_sender, connections) = unbounded();
+        let local = backend.bind_server_socket(address, start_receiver, connections_sender)?;
+        self.servers.push(Some(Server {
+            object,
+            start,
+            connections,
+            local,
+        }));
+        Some(self.servers.len() - 1)
+    }
+
+    pub fn listen_server(&mut self, id: usize, backlog: i32) {
+        if let Some(Some(server)) = self.servers.get(id) {
+            let _ = server.start.try_send(backlog);
+        }
+    }
+
+    pub fn close_server(&mut self, id: usize) {
+        if let Some(server) = self.servers.get_mut(id) {
+            // Dropping the sender ends the backend's task.
+            *server = None;
+        }
+    }
+
+    pub fn server_port(&self, id: usize) -> u16 {
+        match self.servers.get(id) {
+            Some(Some(server)) => server.local.port(),
+            _ => 0,
+        }
+    }
+
+    /// Makes a `Socket` for each connection a listening socket took in and
+    /// tells the `ServerSocket` object, then passes on what such connections
+    /// received.
+    fn update_servers(context: &mut UpdateContext<'gc>) {
+        let mut accepted = vec![];
+        for server in context.sockets.servers.iter().flatten() {
+            while let Ok(connection) = server.connections.try_recv() {
+                accepted.push((server.object, connection));
+            }
+        }
+
+        for (server, connection) in accepted {
+            let mut activation = Avm2Activation::from_nothing(context);
+            let socket_class = activation.avm2().classes().socket;
+            let Ok(object) = socket_class.construct(&mut activation, &[]) else {
+                continue;
+            };
+            let Some(target) = object.as_object().and_then(|object| object.as_socket()) else {
+                continue;
+            };
+
+            let socket = Socket::new(SocketKind::Avm2(target), connection.outgoing);
+            socket.connected.set(true);
+            let handle = activation.context.sockets.sockets.insert(socket);
+            target.set_handle(handle);
+            target.set_addresses(Some((connection.local, connection.remote)));
+            activation
+                .context
+                .sockets
+                .inbound
+                .push((handle, connection.incoming));
+
+            let event_class = activation.avm2().classes().serversocketconnectevent;
+            let args = [
+                Avm2Value::from(AvmString::new_utf8(activation.gc(), "connect")),
+                false.into(),
+                false.into(),
+                object,
+            ];
+            let event = EventObject::from_class_and_args(&mut activation, event_class, &args);
+            Avm2::dispatch_event(activation.context, event, server);
+        }
+
+        // What those connections received joins what every other socket did.
+        let sockets = &mut context.sockets;
+        let sender = sockets.sender.clone();
+        let live = &sockets.sockets;
+        sockets.inbound.retain(|(handle, incoming)| {
+            if !live.contains_key(*handle) {
+                // Closed from this end.
+                return false;
+            }
+            loop {
+                match incoming.try_recv() {
+                    Ok(data) => {
+                        let _ = sender.try_send(SocketAction::Data(*handle, data));
+                    }
+                    Err(async_channel::TryRecvError::Empty) => return true,
+                    Err(async_channel::TryRecvError::Closed) => {
+                        let _ = sender.try_send(SocketAction::Close(*handle));
+                        return false;
+                    }
+                }
+            }
+        });
     }
 
     /// Binds a datagram socket for a `DatagramSocket` object, returning the
@@ -293,6 +432,9 @@ impl<'gc> Sockets<'gc> {
 
     pub fn close_all(&mut self) {
         self.datagrams.clear();
+        self.servers.clear();
+        self.inbound.clear();
+        self.held.clear();
         for (_, socket) in self.sockets.drain() {
             Self::close_internal(socket);
         }
@@ -323,6 +465,7 @@ impl<'gc> Sockets<'gc> {
             SocketKind::Avm2(target) => {
                 target.read_buffer().clear();
                 target.write_buffer().clear();
+                target.set_addresses(None);
             }
         }
     }
@@ -330,10 +473,50 @@ impl<'gc> Sockets<'gc> {
     pub fn update_sockets(context: &mut UpdateContext<'gc>) {
         Self::update_datagrams(context);
 
-        let mut actions = vec![];
-
+        // A socket has its addresses from the moment the system connects it,
+        // so those are noted before anything is told to the movie: a
+        // listening socket's event below can already ask for them.
+        let mut arrived = vec![];
         while let Ok(action) = context.sockets.receiver.try_recv() {
-            actions.push(action)
+            match action {
+                SocketAction::Addresses(handle, local, remote) => {
+                    if let Some(Socket {
+                        target: SocketKind::Avm2(target),
+                        ..
+                    }) = context.sockets.sockets.get(handle)
+                    {
+                        target.set_addresses(Some((local, remote)));
+                    }
+                }
+                other => arrived.push(other),
+            }
+        }
+
+        Self::update_servers(context);
+        // What the connections of listening sockets received was just queued.
+        while let Ok(action) = context.sockets.receiver.try_recv() {
+            arrived.push(action);
+        }
+
+        // While this player has a listening socket, a socket that connects is
+        // told one update late, with whatever follows it. A movie that
+        // connects to its own listening socket then hears of the connection
+        // on the listening side first, as it does in the AIR runtime: the
+        // backend learns that the connection was taken in a moment after it
+        // learns that the connection was made.
+        let mut actions = std::mem::take(&mut context.sockets.held);
+        let listening = context.sockets.servers.iter().any(Option::is_some);
+        let mut holding = false;
+
+        for action in arrived {
+            if listening && matches!(action, SocketAction::Connect(_, ConnectionState::Connected)) {
+                holding = true;
+            }
+            if holding {
+                context.sockets.held.push(action);
+            } else {
+                actions.push(action)
+            }
         }
 
         for action in actions {
@@ -419,6 +602,15 @@ impl<'gc> Sockets<'gc> {
                                 ExecutionReason::Special,
                             );
                         }
+                    }
+                }
+                SocketAction::Addresses(handle, local, remote) => {
+                    if let Some(Socket {
+                        target: SocketKind::Avm2(target),
+                        ..
+                    }) = context.sockets.sockets.get(handle)
+                    {
+                        target.set_addresses(Some((local, remote)));
                     }
                 }
                 SocketAction::Data(handle, data) => {
@@ -510,6 +702,7 @@ impl<'gc> Sockets<'gc> {
                             // Clear the buffers if the connection was closed.
                             target.read_buffer().clear();
                             target.write_buffer().clear();
+                            target.set_addresses(None);
 
                             let close_evt = EventObject::bare_default_event(context, "close");
                             Avm2::dispatch_event(context, close_evt, target.into());
