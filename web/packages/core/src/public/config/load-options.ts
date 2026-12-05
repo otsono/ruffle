@@ -764,6 +764,20 @@ export interface BaseLoadOptions {
     datagramProxy?: string | null;
 
     /**
+     * The URLs of the STUN or TURN servers for direct links between
+     * datagram sockets, like `stun:stun.example.com:3478`.
+     *
+     * When the datagram proxy allows it and two players' datagram sockets
+     * on it send to each other, Ruffle connects the two browsers directly
+     * with WebRTC and stops sending those datagrams through the proxy.
+     * Without a STUN server, that only works between browsers on the same
+     * network.
+     *
+     * @default []
+     */
+    datagramIceServers?: Array<string>;
+
+    /**
      * The URL of a WebSocket proxy for listening TCP sockets, like the
      * `/listen` route of Ruffle's `ruffle_net_proxy`.
      *
