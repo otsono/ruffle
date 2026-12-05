@@ -395,6 +395,24 @@ impl<'gc> Sockets<'gc> {
         }
     }
 
+    /// Sends the data written to a socket since it was last flushed.
+    pub fn flush(&self, handle: SocketHandle) {
+        if let Some(socket) = self.sockets.get(handle) {
+            Self::flush_socket(socket);
+        }
+    }
+
+    fn flush_socket(socket: &Socket<'gc>) {
+        if let SocketKind::Avm2(target) = socket.target {
+            let data = std::mem::take(&mut *target.write_buffer());
+            if !data.is_empty()
+                && let Err(e) = socket.sender.borrow().try_send(data)
+            {
+                tracing::error!("Failed to send data to socket: {:?}", e);
+            }
+        }
+    }
+
     /// Closes a `DatagramSocket` or `ServerSocket` the way the system closes
     /// one: with its own `close()`, and then a close event.
     fn system_close(context: &mut UpdateContext<'gc>, object: Avm2Object<'gc>) {
@@ -722,6 +740,14 @@ impl<'gc> Sockets<'gc> {
                         EventObject::server_socket_connect_event(&mut activation, target.into());
                     Avm2::dispatch_event(activation.context, event, server.into());
                 }
+            }
+        }
+
+        // Flash Player also sends unflushed data between frames, including
+        // what the handlers above wrote.
+        for socket in context.sockets.sockets.values() {
+            if socket.connected.get() {
+                Self::flush_socket(socket);
             }
         }
     }
