@@ -1,0 +1,18 @@
+sin: 9c8069d0 over 20001 inputs
+cos: 6ea8bbcd over 20001 inputs
+tan: 0b653eb1 over 20001 inputs
+asin: 3e0d6122 over 20001 inputs
+acos: 8c5d2f7b over 20001 inputs
+atan: ebf4d329 over 20001 inputs
+atan2(x, 0.37): 837076e2 over 20001 inputs
+atan2(1.3, x): 3dcc7a07 over 20001 inputs
+sqrt: b5791e8b over 20001 inputs
+exp: 3683148f over 20001 inputs
+log: 153022eb over 20001 inputs
+pow(x, 0.5): d2d6c6f3 over 20001 inputs
+pow(x, 2.7): 42dcfcbf over 20001 inputs
+pow(1.01, x): 34c9e826 over 20001 inputs
+pow(x, 3): 0c820535 over 20001 inputs
+sin of degrees: 0a4cab01 over 2881 inputs
+cos of degrees: 987b9036 over 2881 inputs
+MATH DONE

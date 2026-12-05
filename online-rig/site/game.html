@@ -1,0 +1,59 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Game in Ruffle web</title>
+    <style>
+      body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; background: #111; color: #ddd; }
+      #log { white-space: pre-wrap; font: 11px/1.3 ui-monospace, monospace; max-height: 14em; overflow: auto; border: 1px solid #444; padding: 6px; }
+    </style>
+  </head>
+  <body>
+    <div id="player"></div>
+    <div id="log"></div>
+    <script src="ruffle/ruffle.js"></script>
+    <script>
+      // The game is served from ./game/, a copy of an AIR package's contents.
+      // ?proxy=ws://host:port sets the network proxy (default: this machine).
+      const params = new URLSearchParams(location.search);
+      const proxy = params.get("proxy") || "ws://127.0.0.1:8181";
+      const lobby = "prod1.mgn.supersmashflash.com";
+      const log = document.getElementById("log");
+      window.traces = [];
+      window.consoleLines = [];
+      const consoleLog = console.log;
+      console.log = (...args) => {
+        consoleLog(...args);
+        const text = String(args[0]);
+        window.consoleLines.push(text.replace(/%c/g, ""));
+        const marker = "log_adapter.rs";
+        if (text.includes(marker)) {
+          const message = text.slice(text.indexOf("%c", text.indexOf(marker)) + 3);
+          window.traces.push(message);
+          log.textContent += message + "\n";
+          log.scrollTop = log.scrollHeight;
+        }
+      };
+      (async () => {
+        const descriptor = await (await fetch("game/META-INF/AIR/application.xml")).text();
+        const player = window.RufflePlayer.newest().createPlayer();
+        player.style.width = "960px";
+        player.style.height = "540px";
+        document.getElementById("player").appendChild(player);
+        window.player = player;
+        player.ruffle().load({
+          url: "game/SSF2.swf",
+          base: "game/",
+          playerRuntime: "air",
+          autoplay: "on",
+          unmuteOverlay: "hidden",
+          logLevel: "info",
+          airApplicationDescriptor: descriptor,
+          socketProxy: [{ host: lobby, port: 443, proxyUrl: `${proxy}/tls/${lobby}/443` }],
+          datagramProxy: `${proxy}/udp`,
+          serverSocketProxy: `${proxy}/listen`,
+        });
+      })();
+    </script>
+  </body>
+</html>

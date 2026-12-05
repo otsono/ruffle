@@ -1,0 +1,59 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Ruffle web sockets test</title>
+    <style>
+      body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; }
+      #players { display: flex; gap: 8px; }
+      #log { white-space: pre-wrap; font: 12px/1.4 ui-monospace, monospace; border: 1px solid #ccc; padding: 8px; min-height: 8em; }
+    </style>
+  </head>
+  <body>
+    <h1 id="title"></h1>
+    <div id="players"></div>
+    <h2>Trace output</h2>
+    <div id="log"></div>
+    <script src="ruffle/ruffle.js"></script>
+    <script>
+      // ?movie=udp|tcp|group picks the test movie, ?count= how many copies of it to
+      // run on this page, and ?proxy= overrides the network proxy.
+      const params = new URLSearchParams(location.search);
+      const movie = params.get("movie") || "udp";
+      const count = Number(params.get("count") || 1);
+      const proxy = params.get("proxy") || "ws://127.0.0.1:8181";
+      document.getElementById("title").textContent = `Movie: ${movie} × ${count}`;
+      const log = document.getElementById("log");
+      window.traces = [];
+      // Ruffle logs what a movie traces to the console. Collect those lines.
+      const consoleLog = console.log;
+      console.log = (...args) => {
+        consoleLog(...args);
+        const text = String(args[0]);
+        const marker = "log_adapter.rs";
+        if (text.includes(marker)) {
+          const message = text.slice(text.indexOf("%c", text.indexOf(marker)) + 3);
+          window.traces.push(message);
+          log.textContent += message + "\n";
+        }
+      };
+      for (let i = 0; i < count; i++) {
+        const player = window.RufflePlayer.newest().createPlayer();
+        player.style.width = "200px";
+        player.style.height = "100px";
+        document.getElementById("players").appendChild(player);
+        player.ruffle().load({
+          url: movie + ".swf",
+          playerRuntime: "air",
+          autoplay: "on",
+          unmuteOverlay: "hidden",
+          splashScreen: false,
+          logLevel: "info",
+          datagramProxy: proxy + "/udp",
+          serverSocketProxy: proxy + "/listen",
+          socketProxy: [{ host: "127.0.0.1", port: 27341, proxyUrl: proxy + "/tcp/127.0.0.1/27341" }],
+        });
+      }
+    </script>
+  </body>
+</html>
