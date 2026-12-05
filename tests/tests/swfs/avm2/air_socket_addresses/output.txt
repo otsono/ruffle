@@ -1,0 +1,3 @@
+new: connected=false local=null:0 remote=null:0
+connect: connected=true local=127.0.0.1:49152 remote=127.0.0.1:8001
+after close: connected=false local=null:0 remote=null:0
