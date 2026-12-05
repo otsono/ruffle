@@ -13,9 +13,10 @@ use async_channel::{Receiver, Sender};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use gloo_net::websocket::{Message, futures::WebSocket};
+use ruffle_core::backend::direct_link::{LinkMessage, wants_link};
 use ruffle_core::backend::navigator::{AcceptedSocket, DatagramEvent};
 use ruffle_core::socket::{DatagramHandle, ServerHandle, SocketAction, SocketHandle};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use wasm_bindgen_futures::spawn_local;
 
@@ -118,24 +119,29 @@ enum DatagramReport {
     FromProxy(Option<Vec<u8>>),
     /// A datagram the movie sends, or `None` once it closed the socket.
     FromMovie(Option<(SocketAddr, Vec<u8>)>),
-    Link(u16, LinkEvent),
+    Link(SocketAddr, LinkEvent),
 }
 
-/// How many sockets may have signalling waiting for their Peer message, and
-/// how much each.
+/// How many peers may have signalling waiting for their link, and how much
+/// each.
 const MAX_EARLY_SIGNALS: usize = 16;
+/// How many peers an RTMFP socket says hello to, and how many links it keeps.
+const MAX_PEERS: usize = 64;
 
 /// Forwards datagrams between the proxy and the player until either one
 /// stops. `deliver` returns `false` once the player stopped listening.
 ///
-/// When the proxy says that the far end is another socket of the proxy, a
-/// direct link to it is set up, and its datagrams go over the link once it
-/// is open.
+/// A direct link to a peer is set up when the proxy says that the far end is
+/// another socket of the proxy, or, for an RTMFP socket (`in_band` is its
+/// server), when the peer turns out to be another Ruffle player, see
+/// [ruffle_core::backend::direct_link]. Its datagrams go over the link once
+/// it is open.
 async fn forward_datagrams(
     mut ws_write: WsWrite,
     mut ws_read: WsRead,
     outgoing: Receiver<(SocketAddr, Vec<u8>)>,
     ice_servers: Vec<String>,
+    in_band: Option<SocketAddr>,
     mut deliver: impl FnMut(SocketAddr, Vec<u8>) -> bool,
 ) {
     let (reports, incoming_reports) = async_channel::unbounded();
@@ -174,9 +180,9 @@ async fn forward_datagrams(
     let (link_events, incoming_link_events) = async_channel::unbounded();
     let from_links = reports;
     spawn_local(async move {
-        while let Ok((port, event)) = incoming_link_events.recv().await {
+        while let Ok((peer, event)) = incoming_link_events.recv().await {
             if from_links
-                .send(DatagramReport::Link(port, event))
+                .send(DatagramReport::Link(peer, event))
                 .await
                 .is_err()
             {
@@ -185,36 +191,93 @@ async fn forward_datagrams(
         }
     });
 
-    // The direct links to other sockets of the proxy, by the port of each.
-    let mut links: HashMap<u16, DirectLink> = HashMap::new();
-    // Signalling that arrived before the proxy said who it is from.
-    let mut early_signals: HashMap<u16, Vec<String>> = HashMap::new();
+    // The direct links to other players, by the address of each.
+    let mut links: HashMap<SocketAddr, DirectLink> = HashMap::new();
+    // Signalling that arrived before the link it is for was set up.
+    let mut early = EarlySignals::default();
+    // For links set up in band: this socket's nonce, and the peers that were
+    // sent a hello.
+    let nonce = random_nonce();
+    let mut greeted: HashSet<SocketAddr> = HashSet::new();
+    let hello = |peer: SocketAddr| {
+        let hello = LinkMessage::Hello {
+            browser: true,
+            nonce,
+            seen_as: peer,
+        };
+        datagram_message(peer, &hello.encode())
+    };
 
     while let Ok(report) = incoming_reports.recv().await {
         let to_proxy = match report {
             DatagramReport::FromProxy(None) | DatagramReport::FromMovie(None) => break,
             DatagramReport::FromMovie(Some((to, payload))) => {
-                let direct = links.get(&to.port()).filter(|link| link.address == to);
-                if direct.is_some_and(|link| link.send(&payload)) {
+                if let Some(server) = in_band
+                    && to != server
+                    && greeted.len() < MAX_PEERS
+                    && greeted.insert(to)
+                    && ws_write.send(Message::Bytes(hello(to))).await.is_err()
+                {
+                    break;
+                }
+                if links.get(&to).is_some_and(|link| link.send(&payload)) {
                     continue;
                 }
-                let mut message = vec![DATAGRAM];
-                put_address(&mut message, to);
-                message.extend_from_slice(&payload);
-                message
+                datagram_message(to, &payload)
             }
             DatagramReport::FromProxy(Some(data)) => {
                 match data.split_first() {
                     Some((&DATAGRAM, rest)) => {
-                        if let Some((from, payload)) = take_address(rest)
-                            && !deliver(from, payload.to_vec())
-                        {
-                            break;
+                        let Some((from, payload)) = take_address(rest) else {
+                            continue;
+                        };
+                        let message = in_band
+                            .is_some()
+                            .then(|| LinkMessage::decode(payload))
+                            .flatten();
+                        match message {
+                            Some(LinkMessage::Hello {
+                                browser,
+                                nonce: far_nonce,
+                                ..
+                            }) => {
+                                if greeted.len() < MAX_PEERS
+                                    && greeted.insert(from)
+                                    && ws_write.send(Message::Bytes(hello(from))).await.is_err()
+                                {
+                                    break;
+                                }
+                                if wants_link(true, browser)
+                                    && !links.contains_key(&from)
+                                    && links.len() < MAX_PEERS
+                                    && let Some(link) = DirectLink::start(
+                                        from,
+                                        nonce > far_nonce,
+                                        &ice_servers,
+                                        &link_events,
+                                    )
+                                {
+                                    for signal in early.take(from) {
+                                        link.signal(signal);
+                                    }
+                                    links.insert(from, link);
+                                }
+                            }
+                            Some(LinkMessage::Signal(signal)) => match links.get(&from) {
+                                Some(link) => link.signal(signal),
+                                None => early.keep(from, signal),
+                            },
+                            None => {
+                                if !deliver(from, payload.to_vec()) {
+                                    break;
+                                }
+                            }
                         }
                     }
-                    Some((&PEER, rest)) => {
+                    // An RTMFP socket sets up its links in band instead.
+                    Some((&PEER, rest)) if in_band.is_none() => {
                         if let Some((address, role)) = take_address(rest)
-                            && !links.contains_key(&address.port())
+                            && !links.contains_key(&address)
                             && let Some(link) = DirectLink::start(
                                 address,
                                 role.first() == Some(&1),
@@ -222,42 +285,36 @@ async fn forward_datagrams(
                                 &link_events,
                             )
                         {
-                            for signal in early_signals.remove(&address.port()).unwrap_or_default()
-                            {
+                            for signal in early.take(proxy_socket(address.port())) {
                                 link.signal(signal);
                             }
-                            links.insert(address.port(), link);
+                            links.insert(address, link);
                         }
                     }
-                    Some((&SIGNAL, rest)) if rest.len() >= 2 => {
+                    Some((&SIGNAL, rest)) if in_band.is_none() && rest.len() >= 2 => {
+                        // The proxy names the socket a signal comes from by its port.
                         let port = u16::from_be_bytes([rest[0], rest[1]]);
                         let signal = String::from_utf8_lossy(&rest[2..]).into_owned();
-                        match links.get(&port) {
+                        match links.values().find(|link| link.address.port() == port) {
                             Some(link) => link.signal(signal),
-                            None => {
-                                if early_signals.len() < MAX_EARLY_SIGNALS
-                                    || early_signals.contains_key(&port)
-                                {
-                                    let waiting = early_signals.entry(port).or_default();
-                                    if waiting.len() < MAX_EARLY_SIGNALS {
-                                        waiting.push(signal);
-                                    }
-                                }
-                            }
+                            None => early.keep(proxy_socket(port), signal),
                         }
                     }
                     _ => {}
                 }
                 continue;
             }
-            DatagramReport::Link(port, event) => {
-                let Some(link) = links.get_mut(&port) else {
+            DatagramReport::Link(peer, event) => {
+                let Some(link) = links.get_mut(&peer) else {
                     continue;
                 };
                 match event {
+                    LinkEvent::Signal(signal) if in_band.is_some() => {
+                        datagram_message(peer, &LinkMessage::Signal(signal).encode())
+                    }
                     LinkEvent::Signal(signal) => {
                         let mut message = vec![SIGNAL];
-                        message.extend_from_slice(&port.to_be_bytes());
+                        message.extend_from_slice(&peer.port().to_be_bytes());
                         message.extend_from_slice(signal.as_bytes());
                         message
                     }
@@ -277,7 +334,7 @@ async fn forward_datagrams(
                     }
                     LinkEvent::Closed => {
                         // Datagrams to this address go through the proxy again.
-                        links.remove(&port);
+                        links.remove(&peer);
                         continue;
                     }
                 }
@@ -288,6 +345,45 @@ async fn forward_datagrams(
         }
     }
     let _ = ws_write.close().await;
+}
+
+/// A Datagram message for the proxy: a datagram to send to `to`.
+fn datagram_message(to: SocketAddr, payload: &[u8]) -> Vec<u8> {
+    let mut message = vec![DATAGRAM];
+    put_address(&mut message, to);
+    message.extend_from_slice(payload);
+    message
+}
+
+/// Stands for a socket of the proxy known only by its port, as in the
+/// proxy's Signal messages.
+fn proxy_socket(port: u16) -> SocketAddr {
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port)
+}
+
+/// Signalling that arrived before the link it is for was set up, with a
+/// limit on how much is kept.
+#[derive(Default)]
+struct EarlySignals(HashMap<SocketAddr, Vec<String>>);
+
+impl EarlySignals {
+    fn keep(&mut self, from: SocketAddr, signal: String) {
+        if self.0.len() < MAX_EARLY_SIGNALS || self.0.contains_key(&from) {
+            let waiting = self.0.entry(from).or_default();
+            if waiting.len() < MAX_EARLY_SIGNALS {
+                waiting.push(signal);
+            }
+        }
+    }
+
+    fn take(&mut self, from: SocketAddr) -> Vec<String> {
+        self.0.remove(&from).unwrap_or_default()
+    }
+}
+
+/// A number that two players are unlikely to both pick.
+fn random_nonce() -> u64 {
+    (js_sys::Math::random() * u64::MAX as f64) as u64
 }
 
 /// Opens a datagram socket for communicating with `host`, as
@@ -319,11 +415,18 @@ pub async fn open_datagram_socket(
     {
         return;
     }
-    forward_datagrams(ws_write, ws_read, outgoing, ice_servers, |from, data| {
-        events
-            .try_send(DatagramEvent::Received { from, data })
-            .is_ok()
-    })
+    forward_datagrams(
+        ws_write,
+        ws_read,
+        outgoing,
+        ice_servers,
+        Some(remote),
+        |from, data| {
+            events
+                .try_send(DatagramEvent::Received { from, data })
+                .is_ok()
+        },
+    )
     .await;
 }
 
@@ -349,11 +452,18 @@ pub async fn bind_datagram_socket(
     {
         return;
     }
-    forward_datagrams(ws_write, ws_read, outgoing, ice_servers, |from, data| {
-        sender
-            .try_send(SocketAction::Datagram(handle, from, data))
-            .is_ok()
-    })
+    forward_datagrams(
+        ws_write,
+        ws_read,
+        outgoing,
+        ice_servers,
+        None,
+        |from, data| {
+            sender
+                .try_send(SocketAction::Datagram(handle, from, data))
+                .is_ok()
+        },
+    )
     .await;
 }
 
