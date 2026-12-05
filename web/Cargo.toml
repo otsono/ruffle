@@ -79,6 +79,9 @@ features = [
 ]
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+# Only in the web build itself: a feature set here for every target would also
+# be on in the tests of a whole-workspace run.
+ruffle_core = { path = "../core", features = ["portable_math"] }
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
 # Not used directly, declared only to enable its `wasm_js` feature on WASM.
