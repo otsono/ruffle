@@ -107,6 +107,11 @@ export function configureBuilder(
     if (isExplicit(config.playerRuntime)) {
         builder.setPlayerRuntime(config.playerRuntime);
     }
+    if (isExplicit(config.airApplicationDescriptor)) {
+        builder.setAirApplicationDescriptor(
+            config.airApplicationDescriptor ?? undefined,
+        );
+    }
 
     if (isExplicit(config.socketProxy)) {
         for (const proxy of config.socketProxy) {
