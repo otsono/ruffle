@@ -6,10 +6,6 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) mult_color: vec4<f32>,
     @location(2) add_color: vec4<f32>,
-    /// How many samples a pixel of the target holds along each axis, or zero.
-    @location(3) @interpolate(flat) sample_grid: f32,
-    /// Where the vertex is on the stage, before it is moved onto the samples.
-    @location(4) stage: vec2<f32>,
 };
 
 @group(1) @binding(0) var<uniform> transforms: array<common__Transforms, max_transforms>;
@@ -19,14 +15,13 @@ override late_saturate: bool = false;
 
 @vertex
 fn main_vertex(in: common__VertexInputUv, @builtin(instance_index) instanceIndex: u32) -> VertexOutput {
-    let pos = common__to_clip_space(transforms[instanceIndex].world_matrix, vec4<f32>(in.position.x, in.position.y, 0.0, 1.0));
-    let stage = transforms[instanceIndex].world_matrix * vec4<f32>(in.position.x, in.position.y, 0.0, 1.0);
-    return VertexOutput(pos, in.uv.xy / in.uv.z, transforms[instanceIndex].mult_color, transforms[instanceIndex].add_color, common__globals.sample_grid.x, stage.xy);
+    let pos = common__globals.global_matrix * (transforms[instanceIndex].world_matrix * vec4<f32>(in.position.x, in.position.y, 0.0, 1.0));
+    return VertexOutput(pos, in.uv.xy / in.uv.z, transforms[instanceIndex].mult_color, transforms[instanceIndex].add_color);
 }
 
 @fragment
 fn main_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    var color: vec4<f32> = textureSample(texture, texture_sampler, common__uv_of_pixel(in.uv, in.stage, in.position, in.sample_grid));
+    var color: vec4<f32> = textureSample(texture, texture_sampler, in.uv);
     // Texture is premultiplied by alpha.
     // Unmultiply alpha, apply color transform, remultiply alpha.
     if (color.a > 0.0) {

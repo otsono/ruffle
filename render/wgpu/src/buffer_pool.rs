@@ -65,13 +65,11 @@ impl TexturePool {
         descriptors: &Descriptors,
         viewport_width: u32,
         viewport_height: u32,
-        supersample: u32,
     ) -> Arc<Globals> {
         self.globals_cache
             .entry(GlobalsKey {
                 viewport_width,
                 viewport_height,
-                supersample,
             })
             .or_insert_with(|| {
                 Arc::new(Globals::new(
@@ -79,7 +77,6 @@ impl TexturePool {
                     &descriptors.bind_layouts.globals,
                     viewport_width,
                     viewport_height,
-                    supersample,
                 ))
             })
             .clone()
@@ -98,7 +95,6 @@ struct TextureKey {
 struct GlobalsKey {
     viewport_width: u32,
     viewport_height: u32,
-    supersample: u32,
 }
 
 pub trait BufferDescription: Clone + Debug {

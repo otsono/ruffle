@@ -21,7 +21,6 @@ pub struct Descriptors {
     pub bind_layouts: BindLayouts,
     pub quad: Quad,
     copy_pipeline: Mutex<FnvHashMap<(u32, wgpu::TextureFormat), wgpu::RenderPipeline>>,
-    downsample_pipeline: Mutex<FnvHashMap<(wgpu::TextureFormat, bool), wgpu::RenderPipeline>>,
     pub shaders: Shaders,
     pipelines: Mutex<FnvHashMap<(u32, wgpu::TextureFormat), Arc<Pipelines>>>,
     pub filters: Filters,
@@ -59,7 +58,6 @@ impl Descriptors {
             bind_layouts,
             quad,
             copy_pipeline: Default::default(),
-            downsample_pipeline: Default::default(),
             shaders,
             pipelines: Default::default(),
             filters,
@@ -123,60 +121,6 @@ impl Descriptors {
                             mask: !0,
                             alpha_to_coverage_enabled: false,
                         },
-                        multiview_mask: None,
-                        cache: None,
-                    })
-            })
-            .clone()
-    }
-
-    /// The pipeline used by `run_downsample_pipeline`.
-    pub fn downsample_pipeline(
-        &self,
-        format: wgpu::TextureFormat,
-        up: bool,
-    ) -> wgpu::RenderPipeline {
-        let mut pipelines = self
-            .downsample_pipeline
-            .lock()
-            .expect("Pipelines should not be already locked");
-        pipelines
-            .entry((format, up))
-            .or_insert_with(|| {
-                let layout = &self
-                    .device
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: create_debug_label!("Downsample pipeline layout").as_deref(),
-                        bind_group_layouts: &[None, None, Some(&self.bind_layouts.bitmap)],
-                        immediate_size: 0,
-                    });
-                self.device
-                    .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: create_debug_label!("Downsample pipeline").as_deref(),
-                        layout: Some(layout),
-                        vertex: wgpu::VertexState {
-                            module: &self.shaders.downsample_shader,
-                            entry_point: Some("main_vertex"),
-                            buffers: &[],
-                            compilation_options: Default::default(),
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &self.shaders.downsample_shader,
-                            entry_point: Some(if up {
-                                "upsample_fragment"
-                            } else {
-                                "main_fragment"
-                            }),
-                            targets: &[Some(wgpu::ColorTargetState {
-                                format,
-                                blend: Some(wgpu::BlendState::REPLACE),
-                                write_mask: Default::default(),
-                            })],
-                            compilation_options: Default::default(),
-                        }),
-                        primitive: wgpu::PrimitiveState::default(),
-                        depth_stencil: None,
-                        multisample: wgpu::MultisampleState::default(),
                         multiview_mask: None,
                         cache: None,
                     })

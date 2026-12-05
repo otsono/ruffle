@@ -1507,13 +1507,7 @@ pub fn draw<'gc>(
         }
     }
 
-    // At these qualities we take samples finer than a pixel (if the renderer can),
-    // and Flash Player rounds translations to them.
-    let mut transform_stack = if matches!(quality, StageQuality::High | StageQuality::Best) {
-        ruffle_render::transform::TransformStack::for_bitmap_draw()
-    } else {
-        ruffle_render::transform::TransformStack::new()
-    };
+    let mut transform_stack = ruffle_render::transform::TransformStack::new();
     transform_stack.push(&transform);
 
     let mut cache_draws = vec![];
