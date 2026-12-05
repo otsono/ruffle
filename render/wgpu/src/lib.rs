@@ -130,47 +130,6 @@ impl From<TessVertex> for PosColorVertex {
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
-struct SnappedStrokeVertex {
-    from: [f32; 2],
-    to: [f32; 2],
-    before: [f32; 2],
-    color: [f32; 4],
-    part: f32,
-    side: f32,
-    half_width: f32,
-    of_curve: f32,
-}
-
-impl From<ruffle_render::snapped_stroke::SnappedStrokeVertex> for SnappedStrokeVertex {
-    fn from(vertex: ruffle_render::snapped_stroke::SnappedStrokeVertex) -> Self {
-        use ruffle_render::snapped_stroke::SnappedStrokePart;
-
-        // See `snapped_stroke.wgsl`.
-        let (part, side) = match vertex.part {
-            SnappedStrokePart::Band(side) => (0.0, f32::from(side)),
-            SnappedStrokePart::RoundEnd(corner) => (1.0 + f32::from(corner), 0.0),
-            SnappedStrokePart::Join(corner) => (17.0 + f32::from(corner), 0.0),
-        };
-        Self {
-            from: vertex.from,
-            to: vertex.to,
-            before: vertex.before,
-            color: [
-                f32::from(vertex.color.r) / 255.0,
-                f32::from(vertex.color.g) / 255.0,
-                f32::from(vertex.color.b) / 255.0,
-                f32::from(vertex.color.a) / 255.0,
-            ],
-            part,
-            side,
-            half_width: vertex.half_width,
-            of_curve: if vertex.of_curve { 1.0 } else { 0.0 },
-        }
-    }
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
 struct GradientUniforms {
     focal_point: f32,
     interpolation: i32,

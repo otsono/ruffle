@@ -1,6 +1,5 @@
 use crate::bitmap::BitmapSource;
 use crate::shape_utils::{DistilledShape, DrawCommand, DrawPath, GradientType};
-use crate::snapped_stroke::{SnappedStroke, SnappedStrokeVertex};
 use indexmap::IndexSet;
 use lyon::path::Path;
 use lyon::tessellation::{
@@ -42,7 +41,7 @@ impl ShapeTessellator {
         shape: DistilledShape,
         bitmap_source: &dyn BitmapSource,
     ) -> Mesh {
-        self.tessellate(shape, bitmap_source, 1.0, false)
+        self.tessellate_shape_with_scale(shape, bitmap_source, 1.0)
     }
 
     #[instrument(level = "debug", skip_all)]
@@ -52,68 +51,11 @@ impl ShapeTessellator {
         bitmap_source: &dyn BitmapSource,
         scale: f32,
     ) -> Mesh {
-        self.tessellate(shape, bitmap_source, scale, false)
-    }
-
-    /// Like [`Self::tessellate_shape_with_scale`], but solid strokes are returned as
-    /// [`DrawType::SnappedStrokes`].
-    #[instrument(level = "debug", skip_all)]
-    pub fn tessellate_shape_with_snapped_strokes(
-        &mut self,
-        shape: DistilledShape,
-        bitmap_source: &dyn BitmapSource,
-        scale: f32,
-    ) -> Mesh {
-        self.tessellate(shape, bitmap_source, scale, true)
-    }
-
-    fn tessellate(
-        &mut self,
-        shape: DistilledShape,
-        bitmap_source: &dyn BitmapSource,
-        scale: f32,
-        snapped_strokes: bool,
-    ) -> Mesh {
         self.mesh = Vec::new();
         self.gradients = IndexSet::new();
         self.lyon_mesh = VertexBuffers::new();
 
         for path in shape.paths {
-            if snapped_strokes
-                && let DrawPath::Stroke {
-                    style,
-                    commands,
-                    is_closed,
-                } = &path
-                && let swf::FillStyle::Color(color) = style.fill_style()
-            {
-                // Strokes are drawn in order, so finish what came before this one.
-                self.flush_draw(DrawType::Color);
-                self.is_stroke = false;
-
-                let scale = if scale.abs() > TESSELLATION_EPSILON {
-                    scale.abs()
-                } else {
-                    1.0
-                };
-                let stroke = SnappedStroke::new(
-                    &ruffle_path_to_lyon_path(commands, *is_closed),
-                    *color,
-                    style.width().to_pixels() as f32 * scale,
-                    StrokeOptions::DEFAULT_TOLERANCE / scale,
-                );
-                if !stroke.indices.is_empty() {
-                    self.mesh.push(Draw {
-                        draw_type: DrawType::SnappedStrokes(stroke.vertices),
-                        vertices: Vec::new(),
-                        indices: stroke.indices,
-                        // Strokes are never part of a mask.
-                        mask_index_count: 0,
-                    });
-                }
-                continue;
-            }
-
             let (fill_style, lyon_path, next_is_stroke) = match &path {
                 DrawPath::Fill {
                     style,
@@ -350,15 +292,11 @@ pub enum DrawType {
         gradient: usize,
     },
     Bitmap(Bitmap),
-    /// Strokes to be drawn like Flash Player draws them to a bitmap.
-    /// The `vertices` of the draw are empty, and its `indices` refer to these vertices.
-    SnappedStrokes(Vec<SnappedStrokeVertex>),
 }
 
 impl DrawType {
     pub fn name(&self) -> &'static str {
         match self {
-            Self::SnappedStrokes(_) => "SnappedStrokes",
             Self::Color => "Color",
             Self::Gradient { .. } => "Gradient",
             Self::Bitmap { .. } => "Bitmap",

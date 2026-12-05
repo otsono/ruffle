@@ -454,11 +454,6 @@ impl CommandHandler for WgpuCommandHandler<'_, '_> {
                         DrawCommand::DrawColor { draw_offsets }
                     });
                 }
-                DrawType::SnappedStrokes => {
-                    self.add_to_current(&transform, &mut instance, vertices, |draw_offsets| {
-                        DrawCommand::DrawSnappedStrokes { draw_offsets }
-                    });
-                }
                 DrawType::Gradient { bind_group } => {
                     self.add_to_current(&transform, &mut instance, vertices, |draw_offsets| {
                         DrawCommand::RenderGradient {

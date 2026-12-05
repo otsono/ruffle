@@ -601,8 +601,6 @@ impl WebGlRenderBackend {
             );
 
             let program = match draw.draw_type {
-                // Only asked for by a backend that draws them.
-                TessDrawType::SnappedStrokes(_) => continue,
                 TessDrawType::Color => &self.color_program,
                 TessDrawType::Gradient { .. } => &self.gradient_program,
                 TessDrawType::Bitmap(_) => &self.bitmap_program,
@@ -641,7 +639,6 @@ impl WebGlRenderBackend {
             let num_vertex_attributes = program.num_vertex_attributes;
 
             draws.push(match draw.draw_type {
-                TessDrawType::SnappedStrokes(_) => continue,
                 TessDrawType::Color => Draw {
                     draw_type: DrawType::Color,
                     vao,

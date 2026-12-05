@@ -136,11 +136,9 @@ impl<'gc> Graphic<'gc> {
         // cached tessellation from another instance at a similar scale.
         let shared = self.0.shared.get();
 
-        let snapped_strokes = context.snapped_strokes;
-
         {
             let mut cache = shared.scaled_handle.borrow_mut();
-            if let Some(handle) = cache.find_near_and_touch(current_scale, snapped_strokes) {
+            if let Some(handle) = cache.find_near_and_touch(current_scale) {
                 // Found a cached handle at a similar scale; reuse it.
                 return handle;
             }
@@ -151,19 +149,11 @@ impl<'gc> Graphic<'gc> {
             .library
             .library_for_movie(shared.movie)
             .expect("Graphic's movie has a library");
-        let new_handle = if snapped_strokes {
-            context.renderer.register_shape_with_snapped_strokes(
-                (&shared.shape).into(),
-                &MovieLibrarySource { library },
-                current_scale,
-            )
-        } else {
-            context.renderer.register_shape_with_scale(
-                (&shared.shape).into(),
-                &MovieLibrarySource { library },
-                current_scale,
-            )
-        };
+        let new_handle = context.renderer.register_shape_with_scale(
+            (&shared.shape).into(),
+            &MovieLibrarySource { library },
+            current_scale,
+        );
 
         {
             let mut cache = shared.scaled_handle.borrow_mut();
@@ -173,7 +163,7 @@ impl<'gc> Graphic<'gc> {
                 current_scale,
                 cache.len()
             );
-            cache.insert(current_scale, snapped_strokes, new_handle.clone());
+            cache.insert(current_scale, new_handle.clone());
         }
 
         new_handle

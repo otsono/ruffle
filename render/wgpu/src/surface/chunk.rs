@@ -51,9 +51,6 @@ pub enum DrawCommand {
     DrawLine {
         draw_offsets: DrawOffsets,
     },
-    DrawSnappedStrokes {
-        draw_offsets: DrawOffsets,
-    },
     SetMask(MaskState),
 }
 
@@ -63,7 +60,6 @@ impl DrawCommand {
             DrawCommand::RenderTexture { .. } => "render texture",
             DrawCommand::DrawColor { .. } => "draw color",
             DrawCommand::DrawLine { .. } => "draw line",
-            DrawCommand::DrawSnappedStrokes { .. } => "draw snapped strokes",
             DrawCommand::SetMask(_) => "set mask state",
             DrawCommand::RenderAlphaMask { .. } => "render alpha mask",
             DrawCommand::RenderGradient { .. } => "draw gradient",
@@ -85,14 +81,6 @@ impl DrawCommand {
                     draw_offsets: self_offsets,
                 },
                 DrawCommand::DrawLine {
-                    draw_offsets: other_offsets,
-                },
-            ) => self_offsets.try_merge(other_offsets),
-            (
-                DrawCommand::DrawSnappedStrokes {
-                    draw_offsets: self_offsets,
-                },
-                DrawCommand::DrawSnappedStrokes {
                     draw_offsets: other_offsets,
                 },
             ) => self_offsets.try_merge(other_offsets),
@@ -207,9 +195,6 @@ impl<'encoder> CommandRenderer<'encoder> {
             ),
             DrawCommand::DrawColor { draw_offsets } => self.draw_color(render_pass, draw_offsets),
             DrawCommand::DrawLine { draw_offsets } => self.draw_lines(render_pass, draw_offsets),
-            DrawCommand::DrawSnappedStrokes { draw_offsets } => {
-                self.draw_snapped_strokes(render_pass, draw_offsets)
-            }
             DrawCommand::SetMask(mask_state) => self.set_mask_state(*mask_state),
             DrawCommand::RenderAlphaMask {
                 maskee,
@@ -368,25 +353,6 @@ impl<'encoder> CommandRenderer<'encoder> {
                 self.pipelines.lines.pipeline_for(self.mask_state.mode)
             } else {
                 self.pipelines.lines.stencilless_pipeline()
-            },
-        );
-
-        self.draw(render_pass, draw_offsets);
-    }
-
-    pub fn draw_snapped_strokes(
-        &mut self,
-        render_pass: &mut wgpu::RenderPass<'encoder>,
-        draw_offsets: &'encoder DrawOffsets,
-    ) {
-        self.set_pipeline(
-            render_pass,
-            if self.needs_stencil {
-                self.pipelines
-                    .snapped_strokes
-                    .pipeline_for(self.mask_state.mode)
-            } else {
-                self.pipelines.snapped_strokes.stencilless_pipeline()
             },
         );
 

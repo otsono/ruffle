@@ -12,7 +12,7 @@ const RETESSELLATION_CACHE_SIZE: usize = 4;
 
 #[derive(Clone, Debug)]
 pub(crate) struct TessellationCache {
-    entries: [Option<(f32, bool, ShapeHandle)>; RETESSELLATION_CACHE_SIZE],
+    entries: [Option<(f32, ShapeHandle)>; RETESSELLATION_CACHE_SIZE],
     len: usize,
 }
 
@@ -36,20 +36,12 @@ impl TessellationCache {
     ///
     /// If the closest scale is NOT within the retessellation threshold,
     /// then `None` is returned, indicating that the shape should be retessellated at the target scale.
-    ///
-    /// Only shapes tessellated with the same `snapped_strokes` are considered.
-    pub(crate) fn find_near_and_touch(
-        &mut self,
-        target_scale: f32,
-        snapped_strokes: bool,
-    ) -> Option<ShapeHandle> {
+    pub(crate) fn find_near_and_touch(&mut self, target_scale: f32) -> Option<ShapeHandle> {
         let mut best_index = None;
         let mut best_deviation = f32::INFINITY;
 
         for (index, entry) in self.entries[..self.len].iter().enumerate() {
-            if let Some((cached_scale, cached_snapped_strokes, _)) = entry
-                && *cached_snapped_strokes == snapped_strokes
-            {
+            if let Some((cached_scale, _)) = entry {
                 let ratio = f32::abs(target_scale / cached_scale);
 
                 // Check if the cached scale is within the retessellation threshold of the target scale.
@@ -75,10 +67,10 @@ impl TessellationCache {
     ///
     /// If the cache is full, the least recently used entry will be evicted to make room for the new entry.
     /// We assume that the caller has already checked that the new entry is not too similar to existing entries.
-    pub(crate) fn insert(&mut self, scale: f32, snapped_strokes: bool, handle: ShapeHandle) {
+    pub(crate) fn insert(&mut self, scale: f32, handle: ShapeHandle) {
         if self.len < RETESSELLATION_CACHE_SIZE {
             // If the cache is not full, simply add the new entry at the end.
-            self.entries[self.len] = Some((scale, snapped_strokes, handle));
+            self.entries[self.len] = Some((scale, handle));
             self.len += 1;
             return;
         }
@@ -88,7 +80,7 @@ impl TessellationCache {
             self.entries[i - 1] = self.entries[i].take();
         }
 
-        self.entries[self.len - 1] = Some((scale, snapped_strokes, handle));
+        self.entries[self.len - 1] = Some((scale, handle));
     }
 
     /// Returns the number of cached entries currently stored in the cache.
@@ -103,7 +95,7 @@ impl TessellationCache {
             return self.entries[index]
                 .as_ref()
                 .expect("tessellation cache entry exists")
-                .2
+                .1
                 .clone();
         }
 
@@ -115,6 +107,6 @@ impl TessellationCache {
 
         // Move touched entry to MRU position (end)
         self.entries[self.len - 1] = Some(entry.clone());
-        entry.2
+        entry.1
     }
 }
