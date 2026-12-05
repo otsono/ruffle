@@ -22,17 +22,17 @@ macro_rules! wrap_std {
 }
 
 wrap_std!(abs, f64::abs);
-wrap_std!(acos, f64::acos);
-wrap_std!(asin, f64::asin);
-wrap_std!(atan, f64::atan);
+wrap_std!(acos, crate::math::acos);
+wrap_std!(asin, crate::math::asin);
+wrap_std!(atan, crate::math::atan);
 wrap_std!(ceil, f64::ceil);
-wrap_std!(cos, f64::cos);
-wrap_std!(exp, f64::exp);
+wrap_std!(cos, crate::math::cos);
+wrap_std!(exp, crate::math::exp);
 wrap_std!(floor, f64::floor);
-wrap_std!(log, f64::ln);
-wrap_std!(sin, f64::sin);
+wrap_std!(log, crate::math::ln);
+wrap_std!(sin, crate::math::sin);
 wrap_std!(sqrt, f64::sqrt);
-wrap_std!(tan, f64::tan);
+wrap_std!(tan, crate::math::tan);
 
 pub fn call_handler<'gc>(
     activation: &mut Activation<'_, 'gc>,
@@ -70,7 +70,7 @@ pub fn atan2<'gc>(
     let y = args.get_f64(0);
     let x = args.get_f64(1);
 
-    Ok(f64::atan2(y, x).into())
+    Ok(crate::math::atan2(y, x).into())
 }
 
 pub fn max<'gc>(
@@ -133,7 +133,7 @@ fn pow_int(mut base: f64, exponent: i32) -> f64 {
                 // The squares have overflowed before the answer underflows, so the answer
                 // itself may still be a (tiny) number.
                 if value == 0.0 && base != 0.0 {
-                    return f64::powf(original_base, exponent.into());
+                    return crate::math::powf(original_base, exponent.into());
                 }
             } else {
                 value *= base;
@@ -192,7 +192,7 @@ pub fn pow<'gc>(
         }
         n = -n;
         if p % 2.0 != 0.0 {
-            return Ok((-f64::powf(n, p)).into());
+            return Ok((-crate::math::powf(n, p)).into());
         }
     }
 
@@ -200,7 +200,7 @@ pub fn pow<'gc>(
         return Ok(if p < 0.0 { f64::INFINITY } else { 0.0 }.into());
     }
 
-    Ok(f64::powf(n, p).into())
+    Ok(crate::math::powf(n, p).into())
 }
 
 pub fn random<'gc>(

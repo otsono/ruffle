@@ -63,7 +63,7 @@ zip = { workspace = true }
 
 [dependencies.ruffle_core]
 path = "../core"
-features = ["audio", "mp3", "aac", "nellymoser", "default_compatibility_rules", "default_font", "serde"]
+features = ["audio", "mp3", "aac", "nellymoser", "default_compatibility_rules", "default_font", "serde", "portable_math"]
 
 [dependencies.web-sys]
 workspace = true

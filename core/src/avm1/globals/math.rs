@@ -100,12 +100,12 @@ pub fn method<'gc>(
         MIN | MAX if x.is_nan() || y.is_nan() => f64::NAN,
         MIN => x.min(y),
         MAX => x.max(y),
-        SIN => x.sin(),
-        COS => x.cos(),
-        ATAN2 => x.atan2(y),
-        TAN => x.tan(),
-        EXP => x.exp(),
-        LOG => x.ln(),
+        SIN => crate::math::sin(x),
+        COS => crate::math::cos(x),
+        ATAN2 => crate::math::atan2(x, y),
+        TAN => crate::math::tan(x),
+        EXP => crate::math::exp(x),
+        LOG => crate::math::ln(x),
         SQRT => x.sqrt(),
         // Note that Flash Math.round always rounds toward infinity,
         // unlike Rust's f64::round which rounds away from zero.
@@ -122,10 +122,10 @@ pub fn method<'gc>(
         }
         FLOOR => x.floor(),
         CEIL => x.ceil(),
-        ATAN => x.atan(),
-        ASIN => x.asin(),
-        ACOS => x.acos(),
-        POW => x.powf(y),
+        ATAN => crate::math::atan(x),
+        ASIN => crate::math::asin(x),
+        ACOS => crate::math::acos(x),
+        POW => crate::math::powf(x, y),
         // Unlike most ASnative methods, Math returns NaN for unknown indices.
         _ => f64::NAN,
     };

@@ -45,6 +45,7 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 nellymoser-rs = { git = "https://github.com/ruffle-rs/nellymoser", rev = "073eb48d907201f46dea0c8feb4e8d9a1d92208c", optional = true }
 regress = { workspace = true }
+libm = { version = "0.2.16", optional = true }
 sha2 = { workspace = true }
 flash-lso = { git = "https://github.com/ruffle-rs/rust-flash-lso", rev = "11a0836a52c4aacbca96d8299bffd12f9715eec2" }
 lzma-rs = { workspace = true, optional = true }
@@ -93,6 +94,7 @@ nellymoser = ["nellymoser-rs"]
 audio = ["dasp"]
 known_stubs = ["linkme", "serde"]
 default_compatibility_rules = []
+portable_math = ["dep:libm"]
 egui = ["dep:egui", "dep:egui_extras", "png"]
 jpegxr = ["dep:jpegxr", "ruffle_render/jpegxr", "lzma"]
 default_font = []
