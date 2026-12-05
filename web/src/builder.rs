@@ -61,6 +61,7 @@ pub struct RuffleInstanceBuilder {
     pub(crate) socket_proxy: Vec<SocketProxy>,
     pub(crate) credential_allow_list: Vec<String>,
     pub(crate) player_runtime: PlayerRuntime,
+    pub(crate) air_application_descriptor: Option<String>,
     pub(crate) volume: f32,
     pub(crate) default_fonts: HashMap<DefaultFont, Vec<String>>,
     pub(crate) custom_fonts: Vec<(String, Vec<u8>)>,
@@ -101,6 +102,7 @@ impl Default for RuffleInstanceBuilder {
             socket_proxy: vec![],
             credential_allow_list: vec![],
             player_runtime: PlayerRuntime::FlashPlayer,
+            air_application_descriptor: None,
             volume: 1.0,
             default_fonts: HashMap::new(),
             custom_fonts: vec![],
@@ -287,6 +289,11 @@ impl RuffleInstanceBuilder {
     #[wasm_bindgen(js_name = "setCredentialAllowList")]
     pub fn set_credential_allow_list(&mut self, value: Vec<String>) {
         self.credential_allow_list = value;
+    }
+
+    #[wasm_bindgen(js_name = "setAirApplicationDescriptor")]
+    pub fn set_air_application_descriptor(&mut self, value: Option<String>) {
+        self.air_application_descriptor = value;
     }
 
     #[wasm_bindgen(js_name = "setPlayerRuntime")]
@@ -708,6 +715,7 @@ impl RuffleInstanceBuilder {
             .with_max_execution_duration(self.max_execution_duration)
             .with_player_version(self.player_version)
             .with_player_runtime(self.player_runtime)
+            .with_air_application_descriptor(self.air_application_descriptor.clone())
             .with_allow_networking(self.allow_networking)
             .with_compatibility_rules(self.compatibility_rules.clone())
             .with_quality(self.quality)

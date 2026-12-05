@@ -785,6 +785,17 @@ export interface BaseLoadOptions {
     playerRuntime?: PlayerRuntime;
 
     /**
+     * The application descriptor of the AIR application being played: the
+     * text of the `META-INF/AIR/application.xml` file of its package.
+     *
+     * In the AIR runtime, it is what `NativeApplication.applicationDescriptor`
+     * returns. AIR applications read their own ID and version from it.
+     *
+     * @default null
+     */
+    airApplicationDescriptor?: string | null;
+
+    /**
      * An object mapping gamepad button names to ActionScript key codes.
      *
      * With the appropriate mapping pressing a button on the gamepad will look like the corresponding key press to the loaded SWF.
