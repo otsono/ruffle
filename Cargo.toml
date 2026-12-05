@@ -37,6 +37,7 @@ members = [
 
     "tools/asc",
     "tools/fuzzer",
+    "tools/net-proxy",
     "tools/stub-report",
 ]
 default-members = ["desktop"]
