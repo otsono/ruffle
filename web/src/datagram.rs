@@ -86,6 +86,8 @@ struct Link {
     address: SocketAddr,
     connection: RtcPeerConnection,
     channel: Option<RtcDataChannel>,
+    /// The channel this end created, whose callbacks are in `_callbacks`.
+    created_channel: Option<RtcDataChannel>,
     /// Signalling data from the far end, for the task that sets up the link.
     signals: Sender<String>,
     /// The callbacks of the connection and its channel.
@@ -94,9 +96,11 @@ struct Link {
 
 impl Drop for Link {
     fn drop(&mut self) {
-        if let Some(channel) = &self.channel {
-            channel.set_onclose(None);
+        // The callbacks are about to be dropped, and must not be called again.
+        for channel in self.channel.iter().chain(&self.created_channel) {
+            channel.set_onopen(None);
             channel.set_onmessage(None);
+            channel.set_onclose(None);
         }
         self.connection.set_onicecandidate(None);
         self.connection.set_ondatachannel(None);
@@ -168,6 +172,7 @@ fn start_link(
     configuration.set_ice_servers(&servers);
     let connection = RtcPeerConnection::new_with_configuration(&configuration).ok()?;
     let mut callbacks: Vec<Box<dyn std::any::Any>> = vec![];
+    let mut created_channel = None;
 
     let on_candidate = {
         let reports = reports.clone();
@@ -200,6 +205,7 @@ fn start_link(
         init.set_max_retransmits(0);
         let channel = connection.create_data_channel_with_data_channel_dict("datagrams", &init);
         callbacks.extend(watch_channel(&channel, port, reports));
+        created_channel = Some(channel);
     } else {
         let on_channel = {
             let reports = reports.clone();
@@ -294,6 +300,7 @@ fn start_link(
         address,
         connection,
         channel: None,
+        created_channel,
         signals,
         _callbacks: callbacks,
     })
