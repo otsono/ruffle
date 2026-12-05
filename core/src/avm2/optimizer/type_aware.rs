@@ -88,6 +88,17 @@ impl<'gc> OptValue<'gc> {
         }
     }
 
+    // Whether Flash Player's JIT treats this value as a 32-bit integer: a
+    // value typed int or uint, except a uint constant that doesn't fit in an
+    // int, which the JIT treats as a Number.
+    pub fn is_jit_integer(self, types: &Types<'gc>) -> bool {
+        if self.class == Some(types.int) {
+            return true;
+        }
+        self.class == Some(types.uint)
+            && !(self.contains_valid_unsigned && !self.contains_valid_integer)
+    }
+
     pub fn vtable(self) -> Option<VTable<'gc>> {
         self.class.filter(|c| !c.is_interface()).map(|c| c.vtable())
     }
@@ -834,6 +845,25 @@ fn abstract_interpret_ops<'gc>(
             };
         }
 
+        // Called when the current op converts its last input to an integer,
+        // or the input before it with `second`. If that input is the product
+        // of a multiply that Flash Player's JIT would do as integers (see
+        // `Op::Multiply` below), the multiply becomes `MultiplyI`. Only a
+        // product that is used right away is found: the op just before the
+        // current one, or the one before a single push for `second`.
+        macro_rules! converts_product_to_int {
+            () => {
+                if do_optimize && i >= 1 {
+                    multiply_as_int(&ops[i - 1]);
+                }
+            };
+            (second) => {
+                if do_optimize && i >= 2 && ops[i - 1].get().is_pure_push() {
+                    multiply_as_int(&ops[i - 2]);
+                }
+            };
+        }
+
         match op.get() {
             Op::CoerceA => {
                 // This does actually inhibit optimizations in FP
@@ -869,6 +899,7 @@ fn abstract_interpret_ops<'gc>(
                 stack.push_class(activation, types.number)?;
             }
             Op::CoerceI => {
+                converts_product_to_int!();
                 let stack_value = stack.pop(activation)?;
                 if stack_value.class == Some(types.int) || stack_value.contains_valid_integer {
                     optimize_op_to!(Op::Nop);
@@ -896,6 +927,7 @@ fn abstract_interpret_ops<'gc>(
                 stack.push_class_not_null(activation, types.string)?;
             }
             Op::CoerceU => {
+                converts_product_to_int!();
                 let stack_value = stack.pop(activation)?;
                 if stack_value.class == Some(types.uint) || stack_value.contains_valid_unsigned {
                     optimize_op_to!(Op::Nop);
@@ -1038,9 +1070,25 @@ fn abstract_interpret_ops<'gc>(
 
                 stack.push_class(activation, types.number)?;
             }
-            Op::Multiply => {
-                stack.pop(activation)?;
-                stack.pop(activation)?;
+            Op::Multiply { .. } => {
+                let value2 = stack.pop(activation)?;
+                let value1 = stack.pop(activation)?;
+
+                // NOTE: Flash Player's JIT multiplies two integers as 32-bit
+                // integers when the product is converted to an integer right
+                // away, which keeps the low bits of a product too large for a
+                // Number. The peephole pass turns this op into `MultiplyI`
+                // when it sees such a conversion. Methods that Flash Player
+                // interprets, like script initializers, multiply as Numbers.
+                if !activation.is_interpreter()
+                    && value1.is_jit_integer(types)
+                    && value2.is_jit_integer(types)
+                {
+                    optimize_op_to!(Op::Multiply {
+                        inputs_integral: true
+                    });
+                }
+
                 stack.push_class(activation, types.number)?;
             }
             Op::Divide => {
@@ -1054,35 +1102,48 @@ fn abstract_interpret_ops<'gc>(
                 stack.push_class(activation, types.number)?;
             }
             Op::BitNot => {
+                converts_product_to_int!();
                 stack.pop(activation)?;
                 stack.push_class(activation, types.int)?;
             }
             Op::BitAnd => {
+                converts_product_to_int!();
+                converts_product_to_int!(second);
                 stack.pop(activation)?;
                 stack.pop(activation)?;
                 stack.push_class(activation, types.int)?;
             }
             Op::BitOr => {
+                converts_product_to_int!();
+                converts_product_to_int!(second);
                 stack.pop(activation)?;
                 stack.pop(activation)?;
                 stack.push_class(activation, types.int)?;
             }
             Op::BitXor => {
+                converts_product_to_int!();
+                converts_product_to_int!(second);
                 stack.pop(activation)?;
                 stack.pop(activation)?;
                 stack.push_class(activation, types.int)?;
             }
             Op::LShift => {
+                converts_product_to_int!();
+                converts_product_to_int!(second);
                 stack.pop(activation)?;
                 stack.pop(activation)?;
                 stack.push_class(activation, types.int)?;
             }
             Op::RShift => {
+                converts_product_to_int!();
+                converts_product_to_int!(second);
                 stack.pop(activation)?;
                 stack.pop(activation)?;
                 stack.push_class(activation, types.int)?;
             }
             Op::URShift => {
+                converts_product_to_int!();
+                converts_product_to_int!(second);
                 stack.pop(activation)?;
                 stack.pop(activation)?;
                 stack.push_class(activation, types.uint)?;
@@ -1514,6 +1575,10 @@ fn abstract_interpret_ops<'gc>(
 
                 vtable.set_slot_class(activation.gc(), slot_id, value_class);
 
+                if resolved_value_class.is_some_and(|c| c.is_builtin_int() || c.is_builtin_uint()) {
+                    converts_product_to_int!();
+                }
+
                 // Skip the coercion when possible
                 if set_value.matches_type(resolved_value_class) {
                     optimize_op_to!(Op::SetSlotNoCoerce { index: slot_id });
@@ -1620,6 +1685,12 @@ fn abstract_interpret_ops<'gc>(
 
                             vtable.set_slot_class(activation.gc(), slot_id, value_class);
 
+                            if resolved_value_class
+                                .is_some_and(|c| c.is_builtin_int() || c.is_builtin_uint())
+                            {
+                                converts_product_to_int!();
+                            }
+
                             if set_value.matches_type(resolved_value_class) {
                                 optimize_op_to!(Op::SetSlotNoCoerce { index: slot_id });
                             } else if resolved_value_class.is_some_and(|c| c.is_builtin_int()) {
@@ -1675,6 +1746,12 @@ fn abstract_interpret_ops<'gc>(
                             let resolved_value_class = value_class.get_class(activation)?;
 
                             vtable.set_slot_class(activation.gc(), slot_id, value_class);
+
+                            if resolved_value_class
+                                .is_some_and(|c| c.is_builtin_int() || c.is_builtin_uint())
+                            {
+                                converts_product_to_int!();
+                            }
 
                             if set_value.matches_type(resolved_value_class) {
                                 optimize_op_to!(Op::SetSlotNoCoerce { index: slot_id });
@@ -1864,6 +1941,11 @@ fn abstract_interpret_ops<'gc>(
                         true,
                     )?;
 
+                    if last_arg_converted_to_int(activation, types, multiname, stack_value, &args)?
+                    {
+                        converts_product_to_int!();
+                    }
+
                     if let Some((new_op, return_type)) = opt_result {
                         optimize_op_to!(new_op);
 
@@ -1902,6 +1984,11 @@ fn abstract_interpret_ops<'gc>(
                         &args,
                         false,
                     )?;
+
+                    if last_arg_converted_to_int(activation, types, multiname, stack_value, &args)?
+                    {
+                        converts_product_to_int!();
+                    }
 
                     if let Some((new_op, _)) = opt_result {
                         optimize_op_to!(new_op);
@@ -2036,30 +2123,37 @@ fn abstract_interpret_ops<'gc>(
             | Op::BkptLine { .. }
             | Op::Timestamp => {}
             Op::Si8 | Op::Si16 | Op::Si32 => {
+                converts_product_to_int!();
+                converts_product_to_int!(second);
                 stack.pop(activation)?;
                 stack.pop(activation)?;
             }
             Op::Li8 | Op::Li16 => {
+                converts_product_to_int!();
                 stack.pop(activation)?;
                 let mut value = OptValue::of_type(types.int);
                 value.contains_valid_integer = true;
                 stack.push(activation, value)?;
             }
             Op::Li32 => {
+                converts_product_to_int!();
                 stack.pop(activation)?;
                 stack.push_class(activation, types.int)?;
             }
             Op::Sxi1 | Op::Sxi8 | Op::Sxi16 => {
+                converts_product_to_int!();
                 stack.pop(activation)?;
                 let mut value = OptValue::of_type(types.int);
                 value.contains_valid_integer = true;
                 stack.push(activation, value)?;
             }
             Op::Sf32 | Op::Sf64 => {
+                converts_product_to_int!();
                 stack.pop(activation)?;
                 stack.pop(activation)?;
             }
             Op::Lf32 | Op::Lf64 => {
+                converts_product_to_int!();
                 stack.pop(activation)?;
                 stack.push_class(activation, types.number)?;
             }
@@ -2070,6 +2164,10 @@ fn abstract_interpret_ops<'gc>(
             }
             Op::ReturnValue { return_type } => {
                 let stack_value = stack.pop(activation)?;
+
+                if return_type == Some(types.int) || return_type == Some(types.uint) {
+                    converts_product_to_int!();
+                }
 
                 if stack_value.matches_type(return_type) {
                     optimize_op_to!(Op::ReturnValue { return_type: None });
@@ -2318,6 +2416,54 @@ fn optimize_get_property<'gc>(
 // with the method being passed the parameters `passed_args`.
 // If optimization succeeds, the optimized version of the op and the value to
 // push to the stack will be returned; if it fails, the function returns `None`.
+/// Turns this op into `MultiplyI` if it is a multiply that Flash Player's JIT
+/// would do as integers, now that its product is known to be converted to an
+/// integer.
+fn multiply_as_int(op: &Cell<Op<'_>>) {
+    if let Op::Multiply {
+        inputs_integral: true,
+    } = op.get()
+    {
+        op.set(Op::MultiplyI);
+    }
+}
+
+/// Whether calling the property `multiname` of `stack_value` with `passed_args`
+/// converts the last argument to an integer: a call to `int` or `uint`, or a
+/// method whose parameter for it is typed `int` or `uint`.
+fn last_arg_converted_to_int<'gc>(
+    activation: &mut Activation<'_, 'gc>,
+    types: &Types<'gc>,
+    multiname: Gc<'gc, Multiname<'gc>>,
+    stack_value: OptValue<'gc>,
+    passed_args: &[OptValue<'gc>],
+) -> Result<bool, Error<'gc>> {
+    let Some(vtable) = stack_value.vtable() else {
+        return Ok(false);
+    };
+    let is_integer =
+        |class: Option<Class<'gc>>| class == Some(types.int) || class == Some(types.uint);
+
+    match vtable.get_trait(&multiname) {
+        Some(Property::Method { disp_id }) if !passed_args.is_empty() => {
+            let method = vtable.get_method(disp_id).expect("Method should exist");
+            method.resolve_info(activation)?;
+            let params = method.resolved_param_config();
+            Ok(params
+                .get(passed_args.len() - 1)
+                .is_some_and(|param| is_integer(param.param_type)))
+        }
+        Some(Property::Slot { slot_id } | Property::ConstSlot { slot_id })
+            if passed_args.len() == 1 =>
+        {
+            let mut value_class = vtable.slot_class(slot_id).expect("Slot should exist");
+            let resolved_value_class = value_class.get_class(activation)?;
+            Ok(is_integer(resolved_value_class.and_then(|c| c.i_class())))
+        }
+        _ => Ok(false),
+    }
+}
+
 fn optimize_call_property<'gc>(
     activation: &mut Activation<'_, 'gc>,
     types: &Types<'gc>,

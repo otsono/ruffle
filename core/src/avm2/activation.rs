@@ -734,7 +734,7 @@ impl<'a, 'gc> Activation<'a, 'gc> {
                 Op::IncrementI => self.op_increment_i(),
                 Op::LShift => self.op_lshift(),
                 Op::Modulo => self.op_modulo(),
-                Op::Multiply => self.op_multiply(),
+                Op::Multiply { .. } => self.op_multiply(),
                 Op::MultiplyI => self.op_multiply_i(),
                 Op::Negate => self.op_negate(),
                 Op::NegateI => self.op_negate_i(),

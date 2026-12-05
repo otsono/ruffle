@@ -1016,7 +1016,9 @@ fn translate_op<'gc>(
         AbcOp::IncrementI => Op::IncrementI,
         AbcOp::LShift => Op::LShift,
         AbcOp::Modulo => Op::Modulo,
-        AbcOp::Multiply => Op::Multiply,
+        AbcOp::Multiply => Op::Multiply {
+            inputs_integral: false,
+        },
         AbcOp::MultiplyI => Op::MultiplyI,
         AbcOp::Negate => Op::Negate,
         AbcOp::NegateI => Op::NegateI,

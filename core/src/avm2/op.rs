@@ -229,7 +229,11 @@ pub enum Op<'gc> {
     LookupSwitch(Gc<'gc, LookupSwitch>),
     LShift,
     Modulo,
-    Multiply,
+    Multiply {
+        /// Whether Flash Player's JIT would treat both inputs to this op as
+        /// 32-bit integers. This field is used in the optimizer.
+        inputs_integral: bool,
+    },
     MultiplyI,
     Negate,
     NegateI,
