@@ -4,8 +4,8 @@ use async_channel::{Receiver, Sender};
 use percent_encoding::percent_decode_str;
 use ruffle_core::backend::log::LogBackend;
 use ruffle_core::backend::navigator::{
-    ErrorResponse, NavigationMethod, NavigatorBackend, NullExecutor, NullSpawner, OwnedFuture,
-    Request, SuccessResponse, async_return, create_fetch_error,
+    AcceptedSocket, DatagramEvent, ErrorResponse, NavigationMethod, NavigatorBackend, NullExecutor,
+    NullSpawner, OwnedFuture, Request, SuccessResponse, async_return, create_fetch_error,
 };
 use ruffle_core::indexmap::IndexMap;
 use ruffle_core::loader::Error;
@@ -13,6 +13,11 @@ use ruffle_core::socket::{ConnectionState, SocketAction, SocketHandle};
 use ruffle_core::swf::Encoding;
 use ruffle_socket_format::SocketEvent;
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroUsize;
+use std::rc::Rc;
 use std::time::Duration;
 use url::{ParseError, Url};
 use vfs::VfsPath;
@@ -20,7 +25,19 @@ use vfs::VfsPath;
 struct TestResponse {
     url: String,
     body: Vec<u8>,
-    chunk_gotten: bool,
+    /// The size of the chunks `next_chunk` returns, or `None` to return the
+    /// whole body at once.
+    chunk_size: Option<NonZeroUsize>,
+    /// How many bytes of the body `next_chunk` returned so far, or `None` if
+    /// it wasn't called yet.
+    position: Option<usize>,
+    /// Whether the length of the body is known before reading it, like with
+    /// a `Content-Length` header.
+    has_length: bool,
+    /// After how many bytes of the body `next_chunk` returns an error, like
+    /// when the connection breaks off. With `None` or a value larger than the
+    /// body, the whole body is returned without an error.
+    error_after: Option<usize>,
     status: u16,
     redirected: bool,
 }
@@ -51,17 +68,41 @@ impl SuccessResponse for TestResponse {
     }
 
     fn next_chunk(&mut self) -> OwnedFuture<Option<Vec<u8>>, Error> {
-        if !self.chunk_gotten {
-            self.chunk_gotten = true;
-            let body = self.body.clone();
-            Box::pin(async move { Ok(Some(body)) })
-        } else {
-            Box::pin(async move { Ok(None) })
+        let start = self.position.unwrap_or(0);
+
+        if self
+            .error_after
+            .is_some_and(|error_after| start >= error_after)
+        {
+            let error = Error::FetchError(format!("Connection to {} broke off", self.url));
+
+            return Box::pin(async move { Err(error) });
         }
+
+        let body_len = match self.error_after {
+            Some(error_after) => error_after.min(self.body.len()),
+            None => self.body.len(),
+        };
+
+        // The first call always returns a chunk, even for an empty body.
+        let chunk = if self.position.is_none() || start < body_len {
+            let end = match self.chunk_size {
+                Some(chunk_size) => (start + chunk_size.get()).min(body_len),
+                None => body_len,
+            };
+
+            self.position = Some(end);
+
+            Some(self.body[start..end].to_vec())
+        } else {
+            None
+        };
+
+        Box::pin(async move { Ok(chunk) })
     }
 
     fn expected_length(&self) -> Result<Option<u64>, Error> {
-        Ok(Some(self.body.len() as u64))
+        Ok(self.has_length.then_some(self.body.len() as u64))
     }
 }
 
@@ -73,13 +114,58 @@ impl SuccessResponse for TestResponse {
 /// * "?debug-success" -> Simulates a successful fetch, with body "Hello, World!"
 /// * "?debug-error-statuscode" -> Simulates a failed fetch due to a unsuccessful status
 /// * "?debug-error-dns" -> Simulates a failed fetch due to a dns resolution error
+/// * "?debug-chunk-size=<bytes>" -> Makes the response arrive in chunks of that size
+/// * "?debug-no-content-length" -> Leaves the length of the response unknown until it's read
+/// * "?debug-chunk-error-after=<bytes>" -> Makes reading the response fail after that many bytes
 ///
 /// These are formatted as query params, rather than domains/whole URLs, so that real/real-invalid
 /// URLs can be used in Flash Player when writing tests
+/// The first of the ports that are handed out to sockets that ask for any.
+const FIRST_PICKED_PORT: u16 = 49152;
+
+/// The datagram sockets a movie has bound. They reach each other, by port,
+/// and nothing else: no test touches the machine's network.
+#[derive(Default)]
+struct TestDatagramNetwork {
+    bound: HashMap<u16, Sender<DatagramEvent>>,
+}
+
+/// A listening socket a movie has bound.
+struct TestServerSocket {
+    /// A backlog arrives here when the movie starts listening, and it is
+    /// closed when the movie closes the socket.
+    start: Receiver<i32>,
+    listening: bool,
+    connections: Sender<AcceptedSocket>,
+}
+
+/// The listening sockets a movie has bound. Its own sockets can connect to
+/// them, in memory, and nothing else can.
+#[derive(Default)]
+struct TestServerNetwork {
+    bound: HashMap<u16, TestServerSocket>,
+    /// How many connections were made, each from a port of its own.
+    connected: u16,
+}
+
+impl TestServerNetwork {
+    /// Forgets the sockets that were closed, and notes the ones that listen.
+    fn update(&mut self) {
+        self.bound.retain(|_, server| {
+            if server.start.try_recv().is_ok() {
+                server.listening = true;
+            }
+            !server.start.is_closed()
+        });
+    }
+}
+
 pub struct TestNavigatorBackend {
     spawner: NullSpawner,
     relative_base_path: VfsPath,
     socket_events: Option<Vec<SocketEvent>>,
+    datagrams: Rc<RefCell<TestDatagramNetwork>>,
+    servers: Rc<RefCell<TestServerNetwork>>,
     log: Option<TestLogBackend>,
 }
 
@@ -94,6 +180,8 @@ impl TestNavigatorBackend {
             spawner: executor.spawner(),
             relative_base_path: path,
             socket_events,
+            datagrams: Default::default(),
+            servers: Default::default(),
             log,
         })
     }
@@ -162,7 +250,10 @@ impl NavigatorBackend for TestNavigatorBackend {
                 let response: Box<dyn SuccessResponse> = Box::new(TestResponse {
                     url: request.url().to_string(),
                     body,
-                    chunk_gotten: false,
+                    chunk_size: None,
+                    position: None,
+                    has_length: true,
+                    error_after: None,
                     status: 200,
                     redirected: false,
                 });
@@ -201,6 +292,26 @@ impl NavigatorBackend for TestNavigatorBackend {
         };
 
         let base_path = self.relative_base_path.clone();
+
+        // `?debug-chunk-size=<bytes>` makes the response arrive in chunks of
+        // that size, like over a network.
+        let chunk_size = url
+            .query_pairs()
+            .find(|(key, _)| key == "debug-chunk-size")
+            .and_then(|(_, size)| size.parse().ok());
+
+        // `?debug-no-content-length` leaves the length of the response
+        // unknown until it's read, like without a `Content-Length` header.
+        let has_length = !url
+            .query_pairs()
+            .any(|(key, _)| key == "debug-no-content-length");
+
+        // `?debug-chunk-error-after=<bytes>` makes reading the response fail
+        // after that many bytes, like when the connection breaks off.
+        let error_after = url
+            .query_pairs()
+            .find(|(key, _)| key == "debug-chunk-error-after")
+            .and_then(|(_, bytes)| bytes.parse().ok());
 
         Box::pin(async move {
             let path = if url.scheme() == "file" {
@@ -256,7 +367,10 @@ impl NavigatorBackend for TestNavigatorBackend {
             let response: Box<dyn SuccessResponse> = Box::new(TestResponse {
                 url: url.to_string(),
                 body,
-                chunk_gotten: false,
+                chunk_size,
+                position: None,
+                has_length,
+                error_after,
                 status: 0,
                 redirected: false,
             });
@@ -289,11 +403,79 @@ impl NavigatorBackend for TestNavigatorBackend {
         url
     }
 
+    fn bind_datagram_socket(
+        &mut self,
+        address: SocketAddr,
+        outgoing: Receiver<(SocketAddr, Vec<u8>)>,
+        events: Sender<DatagramEvent>,
+    ) -> Option<SocketAddr> {
+        let port = {
+            let mut network = self.datagrams.borrow_mut();
+            let port = match address.port() {
+                0 => {
+                    (FIRST_PICKED_PORT..=u16::MAX).find(|port| !network.bound.contains_key(port))?
+                }
+                port if network.bound.contains_key(&port) => return None,
+                port => port,
+            };
+            network.bound.insert(port, events);
+            port
+        };
+
+        // Everything on this network is the same machine.
+        let from = if address.ip().is_unspecified() {
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+        } else {
+            SocketAddr::new(address.ip(), port)
+        };
+        let datagrams = self.datagrams.clone();
+        self.spawn_future(Box::pin(async move {
+            while let Ok((to, data)) = outgoing.recv().await {
+                let target = datagrams.borrow().bound.get(&to.port()).cloned();
+                if let Some(target) = target {
+                    let _ = target.try_send(DatagramEvent::Received { from, data });
+                }
+            }
+            // The socket was closed.
+            datagrams.borrow_mut().bound.remove(&port);
+            Ok(())
+        }));
+
+        Some(SocketAddr::new(address.ip(), port))
+    }
+
+    fn datagram_route(&self, _remote: SocketAddr) -> Option<IpAddr> {
+        Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    }
+
+    fn bind_server_socket(
+        &mut self,
+        address: SocketAddr,
+        start: Receiver<i32>,
+        connections: Sender<AcceptedSocket>,
+    ) -> Option<SocketAddr> {
+        let mut network = self.servers.borrow_mut();
+        network.update();
+        let port = match address.port() {
+            0 => (FIRST_PICKED_PORT..=u16::MAX).find(|port| !network.bound.contains_key(port))?,
+            port if network.bound.contains_key(&port) => return None,
+            port => port,
+        };
+        let server = TestServerSocket {
+            start,
+            listening: false,
+            connections,
+        };
+        network.bound.insert(port, server);
+        Some(SocketAddr::new(address.ip(), port))
+    }
+
     fn connect_socket(
         &mut self,
         host: String,
         port: u16,
         _timeout: Duration,
+        _secure: bool,
         handle: SocketHandle,
         receiver: Receiver<Vec<u8>>,
         sender: Sender<SocketAction>,
@@ -303,7 +485,56 @@ impl NavigatorBackend for TestNavigatorBackend {
             log.avm_trace(&format!("    Host: {host}; Port: {port}"));
         }
 
-        if let Some(events) = self.socket_events.clone() {
+        // A listening socket of the movie's own comes before the test's script.
+        let listener = {
+            let mut network = self.servers.borrow_mut();
+            network.update();
+            let connections = network
+                .bound
+                .get(&port)
+                .filter(|server| server.listening)
+                .map(|server| server.connections.clone());
+            if connections.is_some() {
+                network.connected += 1;
+            }
+            connections.map(|connections| (connections, network.connected))
+        };
+        if let Some((connections, number)) = listener {
+            let server = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+            let client = SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                FIRST_PICKED_PORT.wrapping_add(number),
+            );
+            let (to_client, from_server) = async_channel::unbounded();
+            let (to_server, from_client) = async_channel::unbounded();
+            let accepted = AcceptedSocket {
+                local: server,
+                remote: client,
+                outgoing: to_client,
+                incoming: from_client,
+            };
+            let _ = connections.try_send(accepted);
+            let _ = sender.try_send(SocketAction::Addresses(handle, client, server));
+            let _ = sender.try_send(SocketAction::Connect(handle, ConnectionState::Connected));
+
+            self.spawn_future(Box::pin(async move {
+                while let Ok(data) = receiver.recv().await {
+                    if to_server.try_send(data).is_err() {
+                        break;
+                    }
+                }
+                // The client closed its end, and the server's end hears of it.
+                Ok(())
+            }));
+            self.spawn_future(Box::pin(async move {
+                while let Ok(data) = from_server.recv().await {
+                    let _ = sender.try_send(SocketAction::Data(handle, data));
+                }
+                // The server closed its end.
+                let _ = sender.try_send(SocketAction::Close(handle));
+                Ok(())
+            }));
+        } else if let Some(events) = self.socket_events.clone() {
             self.spawn_future(Box::pin(async move {
                 sender
                     .try_send(SocketAction::Connect(handle, ConnectionState::Connected))
@@ -340,6 +571,9 @@ impl NavigatorBackend for TestNavigatorBackend {
 
                 Ok(())
             }));
+        } else {
+            // Nothing listens there.
+            let _ = sender.try_send(SocketAction::Connect(handle, ConnectionState::Failed));
         }
     }
 }

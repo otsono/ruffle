@@ -75,6 +75,14 @@ package flash.desktop {
         }
 
         public function get applicationID():String {
+            // The id the application's own descriptor file gives, when it came with one.
+            var text:String = descriptorText();
+            if (text != null) {
+                var descriptor:XML = new XML(text);
+                var ns:Namespace = descriptor.namespace();
+                return String(descriptor.ns::id);
+            }
+
             stub_getter("flash.desktop.NativeApplication", "applicationID");
             return "";
         }
@@ -84,7 +92,15 @@ package flash.desktop {
             return "";
         }
 
+        private static native function descriptorText():String;
+
         public function get applicationDescriptor():XML {
+            // The application's own descriptor file, when it came with one.
+            var text:String = descriptorText();
+            if (text != null) {
+                return new XML(text);
+            }
+
             stub_getter("flash.desktop.NativeApplication", "applicationDescriptor");
 
             // Return some generic info in the descriptor so that SWFs that read

@@ -34,6 +34,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "aes"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+dependencies = [
+ "cfg-if",
+ "cipher",
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -653,6 +664,16 @@ dependencies = [
  "num-traits",
  "wasm-bindgen",
  "windows-link",
+]
+
+[[package]]
+name = "cipher"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
+dependencies = [
+ "crypto-common",
+ "inout",
 ]
 
 [[package]]
@@ -2668,6 +2689,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "inout"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
+dependencies = [
+ "generic-array",
+]
+
+[[package]]
 name = "insta"
 version = "1.49.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4574,10 +4604,9 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "regress"
-version = "0.10.3"
-source = "git+https://github.com/ruffle-rs/regras3?rev=6d48179d6bd448f2cc66b76352c9f048dde968d1#6d48179d6bd448f2cc66b76352c9f048dde968d1"
+version = "0.12.0"
+source = "git+https://github.com/ruffle-rs/regras3?rev=5ef4f51c97e1a8b36bf8877588edbe3ae64b50ec#5ef4f51c97e1a8b36bf8877588edbe3ae64b50ec"
 dependencies = [
- "hashbrown 0.16.1",
  "memchr",
 ]
 
@@ -4794,11 +4823,13 @@ dependencies = [
  "ruffle_common",
  "ruffle_macros",
  "ruffle_render",
+ "ruffle_rtmfp",
  "ruffle_video",
  "ruffle_wstr",
  "scopeguard",
  "serde",
  "serde_json",
+ "sha2",
  "slotmap",
  "smallvec",
  "swf 0.4.0",
@@ -4884,9 +4915,11 @@ dependencies = [
  "ruffle_common",
  "ruffle_core",
  "ruffle_render",
+ "socket2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-native-tls",
  "toml_edit",
  "tracing",
  "url",
@@ -5019,6 +5052,15 @@ dependencies = [
  "web-sys",
  "wgpu",
  "wgpu-profiler",
+]
+
+[[package]]
+name = "ruffle_rtmfp"
+version = "0.8.0"
+dependencies = [
+ "aes",
+ "num-bigint",
+ "sha2",
 ]
 
 [[package]]
