@@ -15,11 +15,20 @@ use std::fmt::Display;
 use std::fs::File;
 use std::future::Future;
 use std::io::Read;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 use swf::avm1::types::SendVarsMethod;
 use url::{ParseError, Url};
+
+/// What a datagram socket bound by [NavigatorBackend::bind_datagram_socket]
+/// has to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DatagramEvent {
+    /// A datagram arrived.
+    Received { from: SocketAddr, data: Vec<u8> },
+}
 
 /// Attempt to convert a relative URL into an absolute URL, using the base URL
 /// if necessary.
@@ -332,6 +341,28 @@ pub trait NavigatorBackend: Any {
     /// URL (generally only if configured to do so by the user).
     fn pre_process_url(&self, url: Url) -> Url;
 
+    /// Binds a datagram socket to a local address (port 0 for any), for a
+    /// movie that sends and receives datagrams itself, and returns the
+    /// address it is bound to. `None` if it cannot be, or may not be.
+    ///
+    /// A [DatagramEvent::Received] is sent for every datagram that arrives,
+    /// and datagrams taken from `outgoing` are sent to the address that
+    /// comes with them. When the Sender of `outgoing` is dropped then this
+    /// task should end, after sending what is still queued.
+    fn bind_datagram_socket(
+        &mut self,
+        _address: SocketAddr,
+        _outgoing: Receiver<(SocketAddr, Vec<u8>)>,
+        _events: Sender<DatagramEvent>,
+    ) -> Option<SocketAddr> {
+        None
+    }
+
+    /// The address of this machine that datagrams to `remote` leave from.
+    fn datagram_route(&self, _remote: SocketAddr) -> Option<std::net::IpAddr> {
+        None
+    }
+
     /// Handle any Socket connection request
     ///
     /// Use [SocketAction::Connect] to notify AVM that the connection failed or succeeded.
@@ -345,6 +376,7 @@ pub trait NavigatorBackend: Any {
     /// When `secure` is set, the connection is wrapped in TLS and the server's
     /// certificate is checked against `host`; [SocketAction::Connect] is sent
     /// once the handshake is over.
+    #[expect(clippy::too_many_arguments)]
     fn connect_socket(
         &mut self,
         host: String,

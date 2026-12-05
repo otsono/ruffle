@@ -7,8 +7,8 @@ use async_io::Timer;
 use futures_lite::FutureExt;
 use reqwest::{Proxy, cookie, header};
 use ruffle_core::backend::navigator::{
-    ErrorResponse, NavigationMethod, NavigatorBackend, OwnedFuture, Request, SocketMode,
-    SuccessResponse, async_return, create_fetch_error, get_encoding,
+    DatagramEvent, ErrorResponse, NavigationMethod, NavigatorBackend, OwnedFuture, Request,
+    SocketMode, SuccessResponse, async_return, create_fetch_error, get_encoding,
 };
 use ruffle_core::indexmap::IndexMap;
 use ruffle_core::loader::Error;
@@ -18,12 +18,13 @@ use std::fs::File;
 use std::future::Future;
 use std::io;
 use std::io::ErrorKind;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, UdpSocket};
 use tracing::warn;
 use url::{ParseError, Url};
 
@@ -340,6 +341,48 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
         url
     }
 
+    fn bind_datagram_socket(
+        &mut self,
+        address: SocketAddr,
+        outgoing: Receiver<(SocketAddr, Vec<u8>)>,
+        events: Sender<DatagramEvent>,
+    ) -> Option<SocketAddr> {
+        // Binding has to answer at once, so there is no asking the user here:
+        // the socket is allowed outright, or listed, or refused.
+        let listed = self.socket_allowed.contains(&address.to_string());
+        if !listed && self.socket_mode != SocketMode::Allow {
+            tracing::warn!(
+                "SWF tried to bind a datagram socket, but opening a socket is not allowed"
+            );
+            return None;
+        }
+
+        let socket = std::net::UdpSocket::bind(address)
+            .inspect_err(|err| warn!("Failed to bind a datagram socket to {}: {}", address, err))
+            .ok()?;
+        socket.set_nonblocking(true).ok()?;
+        let local = socket.local_addr().ok()?;
+
+        tokio::spawn(async move {
+            if let Ok(socket) = UdpSocket::from_std(socket) {
+                carry_datagrams(socket, outgoing, events).await;
+            }
+        });
+        Some(local)
+    }
+
+    fn datagram_route(&self, remote: SocketAddr) -> Option<std::net::IpAddr> {
+        // Connecting a datagram socket sends nothing: it only picks the route.
+        let any = if remote.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        let probe = std::net::UdpSocket::bind(any).ok()?;
+        probe.connect(remote).ok()?;
+        Some(probe.local_addr().ok()?.ip())
+    }
+
     fn connect_socket(
         &mut self,
         host: String,
@@ -546,6 +589,42 @@ where
     tokio::task::unconstrained(receiver)
         .await
         .expect("Oneshot should succeed")
+}
+
+/// Carries datagrams between a socket and the player until the player's
+/// side of either channel is gone.
+async fn carry_datagrams(
+    socket: UdpSocket,
+    outgoing: Receiver<(SocketAddr, Vec<u8>)>,
+    events: Sender<DatagramEvent>,
+) {
+    let mut buffer = vec![0; 65536];
+    loop {
+        tokio::select! {
+            received = socket.recv_from(&mut buffer) => {
+                // An error here is about one datagram (a port that turned
+                // out closed, say), not about the socket.
+                if let Ok((len, from)) = received {
+                    let event = DatagramEvent::Received {
+                        from,
+                        data: buffer[..len].to_vec(),
+                    };
+                    if events.send(event).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            datagram = outgoing.recv() => {
+                let Ok((to, data)) = datagram else {
+                    // The sender is gone: the socket was closed.
+                    return;
+                };
+                if let Err(err) = socket.send_to(&data, to).await {
+                    tracing::debug!("Failed to send a datagram to {}: {}", to, err);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
