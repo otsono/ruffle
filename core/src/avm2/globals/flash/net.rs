@@ -15,6 +15,7 @@ pub mod datagram_socket;
 pub mod file_reference;
 pub mod local_connection;
 pub mod net_connection;
+pub mod net_group;
 pub mod net_stream;
 pub mod object_encoding;
 pub mod responder;
