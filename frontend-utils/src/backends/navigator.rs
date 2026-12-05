@@ -12,18 +12,19 @@ use ruffle_core::backend::navigator::{
 };
 use ruffle_core::indexmap::IndexMap;
 use ruffle_core::loader::Error;
-use ruffle_core::socket::{ConnectionState, SocketAction, SocketHandle};
+use ruffle_core::socket::{ConnectionState, DatagramHandle, SocketAction, SocketHandle};
 use std::collections::HashSet;
 use std::fs::File;
 use std::future::Future;
 use std::io;
 use std::io::ErrorKind;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, UdpSocket};
 use tracing::warn;
 use url::{ParseError, Url};
 
@@ -364,6 +365,57 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
         cfg!(any(feature = "native-tls", feature = "rustls-tls"))
     }
 
+    fn supports_datagram_sockets(&self) -> bool {
+        true
+    }
+
+    fn bind_datagram_socket(
+        &mut self,
+        address: SocketAddr,
+        handle: DatagramHandle,
+        outgoing: Receiver<(SocketAddr, Vec<u8>)>,
+        sender: Sender<SocketAction>,
+    ) -> Option<SocketAddr> {
+        // NOTE: Binding is synchronous, so the user can't be asked here. If sockets
+        // aren't allowed outright, the socket only exchanges datagrams with the
+        // addresses on the allow list.
+        let peers = if self.socket_mode == SocketMode::Allow {
+            None
+        } else if !self.socket_allowed.is_empty() {
+            Some(self.socket_allowed.clone())
+        } else {
+            tracing::warn!(
+                "SWF tried to bind a datagram socket, but opening a socket is not allowed"
+            );
+            return None;
+        };
+
+        let socket = std::net::UdpSocket::bind(address)
+            .inspect_err(|err| warn!("Failed to bind a datagram socket to {}: {}", address, err))
+            .ok()?;
+        socket.set_nonblocking(true).ok()?;
+        let local = socket.local_addr().ok()?;
+
+        tokio::spawn(async move {
+            if let Ok(socket) = UdpSocket::from_std(socket) {
+                forward_datagrams(socket, handle, peers, outgoing, sender).await;
+            }
+        });
+        Some(local)
+    }
+
+    fn datagram_route(&self, remote: SocketAddr) -> Option<std::net::IpAddr> {
+        // NOTE: Connecting a UDP socket doesn't send anything, it only selects the route.
+        let any = if remote.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        let probe = std::net::UdpSocket::bind(any).ok()?;
+        probe.connect(remote).ok()?;
+        Some(probe.local_addr().ok()?.ip())
+    }
+
     fn connect_socket(
         &mut self,
         host: String,
@@ -577,6 +629,51 @@ where
     tokio::task::unconstrained(receiver)
         .await
         .expect("Oneshot should succeed")
+}
+
+/// Forwards datagrams between a socket and the player until the player
+/// drops either channel. If `peers` is set, only datagrams to and from those
+/// addresses are let through.
+async fn forward_datagrams(
+    socket: UdpSocket,
+    handle: DatagramHandle,
+    peers: Option<HashSet<String>>,
+    outgoing: Receiver<(SocketAddr, Vec<u8>)>,
+    sender: Sender<SocketAction>,
+) {
+    let allowed = |address: SocketAddr| {
+        peers
+            .as_ref()
+            .is_none_or(|peers| peers.contains(&address.to_string()))
+    };
+    let mut buffer = vec![0; 65536];
+    loop {
+        tokio::select! {
+            received = socket.recv_from(&mut buffer) => {
+                // An error here only concerns a single datagram (e.g. the remote
+                // port was closed), not the socket.
+                if let Ok((len, from)) = received && allowed(from) {
+                    let action = SocketAction::Datagram(handle, from, buffer[..len].to_vec());
+                    if sender.send(action).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            datagram = outgoing.recv() => {
+                let Ok((to, data)) = datagram else {
+                    // The sender was dropped, so the socket was closed.
+                    return;
+                };
+                if !allowed(to) {
+                    tracing::warn!("SWF tried to send a datagram to {}, which is not on the allow list", to);
+                    continue;
+                }
+                if let Err(err) = socket.send_to(&data, to).await {
+                    tracing::debug!("Failed to send a datagram to {}: {}", to, err);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
