@@ -1,5 +1,7 @@
 use futures::{SinkExt, StreamExt};
-use ruffle_net_proxy::protocol::{BIND, DATAGRAM, RESOLVE, put_address, take_address};
+use ruffle_net_proxy::protocol::{
+    ACCEPTED, BIND, CLOSED, DATA, DATAGRAM, LISTEN, RESOLVE, put_address, take_address,
+};
 use ruffle_net_proxy::{Config, serve};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -159,8 +161,15 @@ async fn what_is_not_allowed_is_refused() {
     })
     .await;
 
-    // A host that is not on the list, datagram sockets, and an unknown path.
-    for path in ["tcp/127.0.0.1/10", "tls/example.com/443", "udp", "other"] {
+    // A host that is not on the list, datagram and listening sockets, and an
+    // unknown path.
+    for path in [
+        "tcp/127.0.0.1/10",
+        "tls/example.com/443",
+        "udp",
+        "listen",
+        "other",
+    ] {
         assert!(connect_async(format!("ws://{proxy}/{path}")).await.is_err());
     }
 
@@ -200,4 +209,57 @@ async fn an_allowed_origin_is_accepted() {
         .headers_mut()
         .insert("Origin", "https://other.example".parse().unwrap());
     assert!(connect_async(request).await.is_err());
+}
+
+#[tokio::test]
+async fn a_listening_socket_accepts_connections() {
+    let proxy = start(Config {
+        allow_listen: true,
+        ..Default::default()
+    })
+    .await;
+    let (mut client, _) = connect_async(format!("ws://{proxy}/listen")).await.unwrap();
+    let mut bind = vec![BIND];
+    put_address(&mut bind, "127.0.0.1:0".parse().unwrap());
+    send(&mut client, bind).await;
+    let bound = next_binary(&mut client).await;
+    assert_eq!(bound[0], BIND);
+    let (address, _) = take_address(&bound[1..]).unwrap();
+    send(&mut client, vec![LISTEN]).await;
+
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let accepted = next_binary(&mut client).await;
+    assert_eq!(accepted[0], ACCEPTED);
+    let id = accepted[1..5].to_vec();
+    let (local, rest) = take_address(&accepted[5..]).unwrap();
+    let (remote, _) = take_address(rest).unwrap();
+    assert_eq!(local, address);
+    assert_eq!(remote, stream.local_addr().unwrap());
+
+    stream.write_all(b"from the connection").await.unwrap();
+    let data = next_binary(&mut client).await;
+    assert_eq!(data[0], DATA);
+    assert_eq!(data[1..5], id);
+    assert_eq!(&data[5..], b"from the connection");
+
+    let mut reply = vec![DATA];
+    reply.extend_from_slice(&id);
+    reply.extend_from_slice(b"from the listener");
+    send(&mut client, reply).await;
+    let mut buffer = [0; 64];
+    let len = stream.read(&mut buffer).await.unwrap();
+    assert_eq!(&buffer[..len], b"from the listener");
+
+    // Closing either end is reported to the other.
+    drop(stream);
+    let closed = next_binary(&mut client).await;
+    assert_eq!(closed[0], CLOSED);
+    assert_eq!(closed[1..5], id);
+
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let accepted = next_binary(&mut client).await;
+    let mut close = vec![CLOSED];
+    close.extend_from_slice(&accepted[1..5]);
+    send(&mut client, close).await;
+    assert_eq!(stream.read(&mut buffer).await.unwrap(), 0);
 }

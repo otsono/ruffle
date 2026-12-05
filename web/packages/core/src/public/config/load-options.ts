@@ -754,6 +754,19 @@ export interface BaseLoadOptions {
     datagramProxy?: string | null;
 
     /**
+     * The URL of a WebSocket proxy for listening TCP sockets.
+     *
+     * A browser cannot accept connections. When a SWF uses an AIR
+     * ServerSocket, Ruffle opens a WebSocket to this URL, and the proxy
+     * listens and carries the connections it accepts.
+     *
+     * When not set, a ServerSocket cannot be bound.
+     *
+     * @default null
+     */
+    serverSocketProxy?: string | null;
+
+    /**
      * The application descriptor of the AIR application being played: the
      * text of the `META-INF/AIR/application.xml` file of its package.
      *

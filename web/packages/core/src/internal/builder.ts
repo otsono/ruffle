@@ -117,6 +117,9 @@ export function configureBuilder(
     if (isExplicit(config.datagramProxy)) {
         builder.setDatagramProxy(config.datagramProxy ?? undefined);
     }
+    if (isExplicit(config.serverSocketProxy)) {
+        builder.setServerSocketProxy(config.serverSocketProxy ?? undefined);
+    }
     if (isExplicit(config.airApplicationDescriptor)) {
         builder.setAirApplicationDescriptor(
             config.airApplicationDescriptor ?? undefined,

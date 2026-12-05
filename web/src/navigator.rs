@@ -7,8 +7,9 @@ use gloo_net::websocket::{Message, futures::WebSocket};
 use js_sys::{Array, Promise, RegExp, Uint8Array};
 use ruffle_core::Player;
 use ruffle_core::backend::navigator::{
-    DatagramEvent, ErrorResponse, NavigationMethod, NavigatorBackend, OwnedFuture, Request,
-    SuccessResponse, async_return, create_fetch_error, create_specific_fetch_error, get_encoding,
+    AcceptedSocket, DatagramEvent, ErrorResponse, NavigationMethod, NavigatorBackend, OwnedFuture,
+    Request, SuccessResponse, async_return, create_fetch_error, create_specific_fetch_error,
+    get_encoding,
 };
 use ruffle_core::config::NetworkingAccessMode;
 use ruffle_core::indexmap::IndexMap;
@@ -59,6 +60,7 @@ pub struct WebNavigatorBackend {
     open_url_mode: OpenUrlMode,
     socket_proxies: Vec<SocketProxy>,
     datagram_proxy: Option<String>,
+    server_socket_proxy: Option<String>,
     credential_allow_list: Vec<String>,
     player: Weak<Mutex<Player>>,
 }
@@ -71,6 +73,10 @@ mod datagram_proxy {
     pub const BIND: u8 = 0x01;
     pub const RESOLVE: u8 = 0x02;
     pub const DATAGRAM: u8 = 0x03;
+    pub const LISTEN: u8 = 0x04;
+    pub const ACCEPTED: u8 = 0x05;
+    pub const DATA: u8 = 0x06;
+    pub const CLOSED: u8 = 0x07;
 
     /// Writes an address: its length (4 or 16), the address, and the port.
     pub fn put_address(out: &mut Vec<u8>, address: SocketAddr) {
@@ -133,6 +139,7 @@ impl WebNavigatorBackend {
         open_url_mode: OpenUrlMode,
         socket_proxies: Vec<SocketProxy>,
         datagram_proxy: Option<String>,
+        server_socket_proxy: Option<String>,
         credential_allow_list: Vec<String>,
     ) -> Self {
         let window = web_sys::window().expect("window()");
@@ -178,6 +185,7 @@ impl WebNavigatorBackend {
             open_url_mode,
             socket_proxies,
             datagram_proxy,
+            server_socket_proxy,
             credential_allow_list,
             player: Weak::new(),
         }
@@ -689,6 +697,158 @@ impl NavigatorBackend for WebNavigatorBackend {
         // was asked for is returned. The proxy reports the bound one later.
         self.proxy_datagram_socket(address, None, outgoing, events)
             .then_some(address)
+    }
+
+    fn bind_server_socket(
+        &mut self,
+        address: SocketAddr,
+        start: Receiver<i32>,
+        connections: Sender<AcceptedSocket>,
+    ) -> Option<SocketAddr> {
+        use datagram_proxy::{
+            ACCEPTED, BIND, CLOSED, DATA, LISTEN, expect, put_address, take_address,
+        };
+
+        /// What the tasks of a listening socket report to its main loop.
+        enum Report {
+            FromProxy(Option<Vec<u8>>),
+            /// The movie started listening, or closed the socket.
+            Start(bool),
+            /// Data the movie wrote to a connection, or `None` if it closed it.
+            FromMovie(u32, Option<Vec<u8>>),
+        }
+
+        let Some(proxy_url) = self.server_socket_proxy.clone() else {
+            tracing::warn!("Missing server socket proxy for a listening socket");
+            return None;
+        };
+        let ws = WebSocket::open(&proxy_url)
+            .inspect_err(|e| tracing::error!("Failed to create WebSocket, reason {:?}", e))
+            .ok()?;
+
+        self.spawn_future(Box::pin(async move {
+            let (mut ws_write, mut ws_read) = ws.split();
+            let mut bind_message = vec![BIND];
+            put_address(&mut bind_message, address);
+            let bound = match ws_write.send(Message::Bytes(bind_message)).await {
+                Ok(()) => expect(&mut ws_read, BIND).await,
+                Err(_) => None,
+            };
+            if bound.is_none() {
+                tracing::warn!("Failed to bind a listening socket on {}", proxy_url);
+                return Ok(());
+            }
+
+            let (reports, incoming_reports) = async_channel::unbounded();
+            let from_proxy = reports.clone();
+            spawn_local(async move {
+                while let Some(message) = ws_read.next().await {
+                    match message {
+                        Ok(Message::Bytes(data)) => {
+                            if from_proxy
+                                .send(Report::FromProxy(Some(data)))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+                let _ = from_proxy.send(Report::FromProxy(None)).await;
+            });
+            let from_start = reports.clone();
+            spawn_local(async move {
+                while start.recv().await.is_ok() {
+                    if from_start.send(Report::Start(true)).await.is_err() {
+                        return;
+                    }
+                }
+                let _ = from_start.send(Report::Start(false)).await;
+            });
+
+            // The sender of what each connection receives. Dropping one tells
+            // the movie that the connection was closed.
+            let mut open: std::collections::HashMap<u32, Sender<Vec<u8>>> = Default::default();
+            while let Ok(report) = incoming_reports.recv().await {
+                let message = match report {
+                    Report::Start(true) => vec![LISTEN],
+                    Report::Start(false) | Report::FromProxy(None) => break,
+                    Report::FromMovie(id, data) => {
+                        if !open.contains_key(&id) {
+                            continue;
+                        }
+                        let mut message = vec![if data.is_some() { DATA } else { CLOSED }];
+                        message.extend_from_slice(&id.to_be_bytes());
+                        match data {
+                            Some(data) => message.extend_from_slice(&data),
+                            None => {
+                                open.remove(&id);
+                            }
+                        }
+                        message
+                    }
+                    Report::FromProxy(Some(data)) => {
+                        let id = data
+                            .get(1..5)
+                            .and_then(|id| <[u8; 4]>::try_from(id).ok())
+                            .map(u32::from_be_bytes);
+                        match (data.first(), id) {
+                            (Some(&ACCEPTED), Some(id)) => {
+                                let addresses = take_address(&data[5..])
+                                    .and_then(|(local, rest)| Some((local, take_address(rest)?.0)));
+                                let Some((local, remote)) = addresses else {
+                                    continue;
+                                };
+                                let (outgoing, from_movie) = async_channel::unbounded();
+                                let (to_movie, incoming) = async_channel::unbounded();
+                                open.insert(id, to_movie);
+                                let accepted = AcceptedSocket {
+                                    local,
+                                    remote,
+                                    outgoing,
+                                    incoming,
+                                };
+                                if connections.send(accepted).await.is_err() {
+                                    break;
+                                }
+                                let reports = reports.clone();
+                                spawn_local(async move {
+                                    while let Ok(data) = from_movie.recv().await {
+                                        let report = Report::FromMovie(id, Some(data));
+                                        if reports.send(report).await.is_err() {
+                                            return;
+                                        }
+                                    }
+                                    let _ = reports.send(Report::FromMovie(id, None)).await;
+                                });
+                            }
+                            (Some(&DATA), Some(id)) => {
+                                if let Some(to_movie) = open.get(&id) {
+                                    let _ = to_movie.send(data[5..].to_vec()).await;
+                                }
+                            }
+                            (Some(&CLOSED), Some(id)) => {
+                                open.remove(&id);
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
+                };
+                if ws_write.send(Message::Bytes(message)).await.is_err() {
+                    break;
+                }
+            }
+            let _ = ws_write.close().await;
+            Ok(())
+        }));
+
+        // NOTE: The proxy binds the socket asynchronously, so the address that
+        // was asked for is returned.
+        Some(address)
     }
 
     fn connect_socket(
