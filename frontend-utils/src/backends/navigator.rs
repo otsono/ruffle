@@ -398,12 +398,25 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                 if !allowed {
                     return None;
                 }
-                let remote = tokio::net::lookup_host((host.as_str(), port))
+                // An IPv6 literal comes in brackets, as in the URL.
+                let name = host.trim_start_matches('[').trim_end_matches(']');
+                let addresses: Vec<SocketAddr> = tokio::net::lookup_host((name, port))
                     .await
                     .ok()?
-                    .find(|address| address.is_ipv4())?;
-                let socket = UdpSocket::bind("0.0.0.0:0").await.ok()?;
-                let probe = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+                    .collect();
+                // IPv4 if the server has it, as most peers can be reached over it.
+                let remote = addresses
+                    .iter()
+                    .find(|address| address.is_ipv4())
+                    .or(addresses.first())
+                    .copied()?;
+                let any = if remote.is_ipv4() {
+                    "0.0.0.0:0"
+                } else {
+                    "[::]:0"
+                };
+                let socket = UdpSocket::bind(any).await.ok()?;
+                let probe = UdpSocket::bind(any).await.ok()?;
                 probe.connect(remote).await.ok()?;
                 let mut local = probe.local_addr().ok()?;
                 local.set_port(socket.local_addr().ok()?.port());

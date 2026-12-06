@@ -10,7 +10,7 @@ use crate::Millis;
 use crate::connection::{Connection, Event, read_address};
 use crate::crypto::{hmac_sha256, sha256};
 use crate::session::FlowMessage;
-use crate::util::{Reader, hex, put_u16};
+use crate::util::{Reader, hex, put_u16, put_vlu};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use subtle::ConstantTimeEq;
@@ -240,14 +240,14 @@ impl Connection {
         let mut report = vec![0x0a];
         let mut seen = vec![0x0d];
         put_address(&mut seen, 0x02, far);
-        report.push(seen.len() as u8);
+        put_vlu(&mut report, seen.len() as u64);
         report.extend_from_slice(&seen);
         let mut mine = vec![0x0a];
         put_address(&mut mine, 0x03, self.server_address);
         for &address in &self.config.local_addresses {
             put_address(&mut mine, 0x01, address);
         }
-        report.push(mine.len() as u8);
+        put_vlu(&mut report, mine.len() as u64);
         report.extend_from_slice(&mine);
         report.push(0);
 
@@ -269,7 +269,7 @@ impl Connection {
                 put_address(&mut found, 0x02, address);
             }
             put_address(&mut found, 0x03, self.server_address);
-            report.push(found.len() as u8);
+            put_vlu(&mut report, found.len() as u64);
             report.extend_from_slice(&found);
             report.push(0);
         }
@@ -300,6 +300,7 @@ impl Connection {
                 while let Some((kind, address)) = read_address(&mut block) {
                     // Where the member is, not the server it is known through.
                     if (kind == 0x01 || kind == 0x02)
+                        && self.may_try(address)
                         && addresses.len() < MAX_REPORTED_ADDRESSES
                         && !addresses.contains(&address)
                     {

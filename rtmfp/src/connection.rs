@@ -27,6 +27,8 @@ const COOKIE_LIFE: Millis = 95_000;
 pub const MAX_COOKIES: usize = 64;
 /// The most sessions open at once. A peer's handshake past it is ignored.
 pub const MAX_SESSIONS: usize = 128;
+/// The most sessions peers at one IP address may open with this end.
+pub const MAX_SESSIONS_PER_HOST: usize = 16;
 /// The most handshakes this end runs at once.
 pub const MAX_HANDSHAKES: usize = 64;
 /// The most addresses one handshake sends hellos to.
@@ -226,6 +228,15 @@ fn is_unicast(address: SocketAddr) -> bool {
 }
 
 impl Connection {
+    /// Whether a peer may be sought at an address a group member gave.
+    /// Members can name any address, so this end's own loopback is only tried
+    /// when the server is on it too.
+    pub(crate) fn may_try(&self, address: SocketAddr) -> bool {
+        is_unicast(address)
+            && (!address.ip().to_canonical().is_loopback()
+                || self.server_address.ip().to_canonical().is_loopback())
+    }
+
     /// Starts connecting to the server at `server_address`. Fails only if
     /// `random` does.
     pub fn new(
@@ -929,6 +940,18 @@ impl Connection {
         {
             return Some(());
         }
+        let from_host = self
+            .sessions
+            .values()
+            .filter(|session| session.peer_id.is_some() && session.address.ip() == from.ip())
+            .count();
+        if from_host >= MAX_SESSIONS_PER_HOST {
+            tracing::debug!(
+                "too many sessions from {}, a peer at {from} is turned away",
+                from.ip()
+            );
+            return None;
+        }
         if self.sessions.len() >= MAX_SESSIONS {
             tracing::debug!("too many sessions, a peer at {from} is turned away");
             return None;
@@ -1143,6 +1166,22 @@ mod tests {
         ] {
             assert!(!is_unicast(never.parse().unwrap()), "{never}");
         }
+    }
+
+    #[test]
+    fn members_name_this_machine_only_when_the_server_is_on_it() {
+        let remote: SocketAddr = "203.0.113.1:1935".parse().unwrap();
+        let connection = Connection::new(config(), remote, counting(), 0).unwrap();
+        assert!(connection.may_try("192.168.1.20:50000".parse().unwrap()));
+        assert!(connection.may_try("198.51.100.7:50000".parse().unwrap()));
+        assert!(!connection.may_try("127.0.0.1:50000".parse().unwrap()));
+        assert!(!connection.may_try("[::1]:50000".parse().unwrap()));
+        assert!(!connection.may_try("[::ffff:127.0.0.1]:50000".parse().unwrap()));
+        assert!(!connection.may_try("224.0.0.1:50000".parse().unwrap()));
+
+        let local: SocketAddr = "127.0.0.1:1935".parse().unwrap();
+        let connection = Connection::new(config(), local, counting(), 0).unwrap();
+        assert!(connection.may_try("127.0.0.1:50000".parse().unwrap()));
     }
 
     #[test]

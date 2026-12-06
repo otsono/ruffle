@@ -18,6 +18,10 @@ const RESEND_AFTER: Millis = 500;
 /// A fragment an acknowledgement reports lost is sent again at once only if
 /// it went out at least this long ago, and at least a round trip ago.
 const MIN_RESEND_INTERVAL: Millis = 10;
+/// The most fragments of one flow that are sent and not acknowledged yet.
+/// The rest wait, so a long message is not sent in one burst, nor sent again
+/// in one burst every time it times out.
+const MAX_IN_FLIGHT: usize = 128;
 /// A fragment sent this many times without an answer ends the session.
 const MAX_TRIES: u32 = 12;
 /// A quiet session sends a ping this often.
@@ -683,16 +687,22 @@ impl Session {
             .last_sent
             .saturating_add(KEEPALIVE)
             .min(self.last_heard.saturating_add(SILENCE_LIMIT + 1));
-        for fragment in self
-            .send_flows
-            .values()
-            .flat_map(|flow| flow.unacked.iter())
-        {
-            let due = match fragment.sent_at {
-                None => 0,
-                Some(sent_at) => sent_at.saturating_add(Self::resend_interval(fragment.tries)),
-            };
-            deadline = deadline.min(due);
+        for flow in self.send_flows.values() {
+            let in_flight = flow
+                .unacked
+                .iter()
+                .filter(|fragment| fragment.sent_at.is_some())
+                .count();
+            for fragment in &flow.unacked {
+                let due = match fragment.sent_at {
+                    // Waiting for room in the window: due once an
+                    // acknowledgement makes some, which is not a timer.
+                    None if in_flight >= MAX_IN_FLIGHT => continue,
+                    None => 0,
+                    Some(sent_at) => sent_at.saturating_add(Self::resend_interval(fragment.tries)),
+                };
+                deadline = deadline.min(due);
+            }
         }
         deadline
     }
@@ -773,7 +783,18 @@ impl Session {
             let Some(first_unacked) = flow.unacked.front().map(|fragment| fragment.sequence) else {
                 continue;
             };
+            let mut in_flight = flow
+                .unacked
+                .iter()
+                .filter(|fragment| fragment.sent_at.is_some())
+                .count();
             for fragment in &mut flow.unacked {
+                if fragment.sent_at.is_none() {
+                    if in_flight >= MAX_IN_FLIGHT {
+                        break;
+                    }
+                    in_flight += 1;
+                }
                 let due = match fragment.sent_at {
                     None => true,
                     Some(sent_at) => {
@@ -1075,6 +1096,42 @@ mod tests {
         let packet = a.open(&out[0].1).unwrap();
         let (_, chunks) = split_packet(&packet).unwrap();
         assert_eq!(chunks, [(0x5e, &[7, 0][..])]);
+    }
+
+    #[test]
+    fn a_long_message_goes_out_a_window_at_a_time() {
+        let (mut a, mut b) = pair();
+        let flow = a.open_flow(b"\x00TC\x04\x00", None);
+        let long = vec![7; MAX_FRAGMENT * (MAX_IN_FLIGHT + 50)];
+        a.send(flow, &long);
+
+        let mut out = VecDeque::new();
+        a.transmit(10, &mut out);
+        let sent: usize = out
+            .iter()
+            .map(|(_, datagram)| {
+                let packet = b.open(datagram).unwrap();
+                let (_, chunks) = split_packet(&packet).unwrap();
+                chunks.iter().filter(|(kind, _)| *kind == 0x10).count()
+            })
+            .sum();
+        assert_eq!(sent, MAX_IN_FLIGHT);
+
+        // The rest follows as acknowledgements make room, and all of it arrives.
+        let mut messages = vec![];
+        for (_, datagram) in out {
+            let packet = b.open(&datagram).unwrap();
+            let sender = b.address;
+            messages.extend(b.receive(&packet, sender, 10).unwrap().messages);
+        }
+        let mut now = 10;
+        while a.has_work() {
+            now += 10;
+            carry(&mut b, &mut a, now, &[]);
+            messages.extend(carry(&mut a, &mut b, now, &[]));
+        }
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].data, long);
     }
 
     #[test]

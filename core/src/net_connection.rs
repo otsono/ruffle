@@ -269,7 +269,9 @@ impl<'gc> NetConnections<'gc> {
         };
 
         let (outgoing, outgoing_receiver) = async_channel::unbounded();
-        let (incoming_sender, incoming) = async_channel::unbounded();
+        // Datagrams wait here for the next update. Past this many, more are
+        // dropped, so a flood cannot use up memory while frames are slow.
+        let (incoming_sender, incoming) = async_channel::bounded(256);
         context.navigator.open_datagram_socket(
             host.to_string(),
             port,
@@ -493,6 +495,8 @@ impl<'gc> NetConnections<'gc> {
                     rtmfp.connection = None;
                     rtmfp.connected = false;
                     rtmfp.failed = true;
+                    // Nothing more goes out, so the socket can close.
+                    rtmfp.outgoing.close();
                 }
                 let info = vec![
                     ("level", text(context, "error")),
