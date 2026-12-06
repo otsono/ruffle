@@ -59,8 +59,12 @@ pub struct RuffleInstanceBuilder {
     pub(crate) open_url_mode: OpenUrlMode,
     pub(crate) allow_networking: NetworkingAccessMode,
     pub(crate) socket_proxy: Vec<SocketProxy>,
+    pub(crate) datagram_proxy: Option<String>,
+    pub(crate) datagram_ice_servers: Vec<String>,
+    pub(crate) server_socket_proxy: Option<String>,
     pub(crate) credential_allow_list: Vec<String>,
     pub(crate) player_runtime: PlayerRuntime,
+    pub(crate) air_application_descriptor: Option<String>,
     pub(crate) volume: f32,
     pub(crate) default_fonts: HashMap<DefaultFont, Vec<String>>,
     pub(crate) custom_fonts: Vec<(String, Vec<u8>)>,
@@ -99,8 +103,12 @@ impl Default for RuffleInstanceBuilder {
             open_url_mode: OpenUrlMode::Allow,
             allow_networking: NetworkingAccessMode::All,
             socket_proxy: vec![],
+            datagram_proxy: None,
+            datagram_ice_servers: vec![],
+            server_socket_proxy: None,
             credential_allow_list: vec![],
             player_runtime: PlayerRuntime::FlashPlayer,
+            air_application_descriptor: None,
             volume: 1.0,
             default_fonts: HashMap::new(),
             custom_fonts: vec![],
@@ -276,17 +284,38 @@ impl RuffleInstanceBuilder {
     }
 
     #[wasm_bindgen(js_name = "addSocketProxy")]
-    pub fn add_socket_proxy(&mut self, host: String, port: u16, proxy_url: String) {
+    pub fn add_socket_proxy(&mut self, host: String, port: u16, proxy_url: String, secure: bool) {
         self.socket_proxy.push(SocketProxy {
             host,
             port,
             proxy_url,
+            secure,
         })
+    }
+
+    #[wasm_bindgen(js_name = "setDatagramProxy")]
+    pub fn set_datagram_proxy(&mut self, value: Option<String>) {
+        self.datagram_proxy = value;
+    }
+
+    #[wasm_bindgen(js_name = "setDatagramIceServers")]
+    pub fn set_datagram_ice_servers(&mut self, value: Vec<String>) {
+        self.datagram_ice_servers = value;
+    }
+
+    #[wasm_bindgen(js_name = "setServerSocketProxy")]
+    pub fn set_server_socket_proxy(&mut self, value: Option<String>) {
+        self.server_socket_proxy = value;
     }
 
     #[wasm_bindgen(js_name = "setCredentialAllowList")]
     pub fn set_credential_allow_list(&mut self, value: Vec<String>) {
         self.credential_allow_list = value;
+    }
+
+    #[wasm_bindgen(js_name = "setAirApplicationDescriptor")]
+    pub fn set_air_application_descriptor(&mut self, value: Option<String>) {
+        self.air_application_descriptor = value;
     }
 
     #[wasm_bindgen(js_name = "setPlayerRuntime")]
@@ -653,6 +682,9 @@ impl RuffleInstanceBuilder {
             log_subscriber,
             self.open_url_mode,
             self.socket_proxy.clone(),
+            self.datagram_proxy.clone(),
+            self.datagram_ice_servers.clone(),
+            self.server_socket_proxy.clone(),
             self.credential_allow_list.clone(),
         )
     }
@@ -708,6 +740,7 @@ impl RuffleInstanceBuilder {
             .with_max_execution_duration(self.max_execution_duration)
             .with_player_version(self.player_version)
             .with_player_runtime(self.player_runtime)
+            .with_air_application_descriptor(self.air_application_descriptor.clone())
             .with_allow_networking(self.allow_networking)
             .with_compatibility_rules(self.compatibility_rules.clone())
             .with_quality(self.quality)

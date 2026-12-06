@@ -340,6 +340,15 @@ export interface SocketProxy {
      * The proxy URL to use when SWF file tries to connect to the specified host and port.
      */
     proxyUrl: string;
+
+    /**
+     * Whether the proxy connects to the host with TLS and verifies its certificate.
+     *
+     * A SecureSocket only uses proxies with this set, and a Socket only uses proxies without it.
+     *
+     * @default false
+     */
+    secure?: boolean;
 }
 
 /**
@@ -740,6 +749,49 @@ export interface BaseLoadOptions {
     socketProxy?: Array<SocketProxy>;
 
     /**
+     * The URL of a WebSocket proxy for datagram (UDP) sockets, like the
+     * `/udp` route of Ruffle's `ruffle_net_proxy`.
+     *
+     * A browser cannot open a UDP socket. When a SWF uses one, by connecting
+     * a NetConnection to an `rtmfp://` address or with an AIR
+     * DatagramSocket, Ruffle opens a WebSocket to this URL and sends and
+     * receives the datagrams through it.
+     *
+     * When not set, datagram sockets are not supported.
+     *
+     * @default null
+     */
+    datagramProxy?: string | null;
+
+    /**
+     * The URLs of the STUN or TURN servers for direct links between
+     * datagram sockets, like `stun:stun.example.com:3478`.
+     *
+     * When the datagram proxy allows it and two players' datagram sockets
+     * on it send to each other, Ruffle connects the two browsers directly
+     * with WebRTC and stops sending those datagrams through the proxy.
+     * Without a STUN server, that only works between browsers on the same
+     * network.
+     *
+     * @default []
+     */
+    datagramIceServers?: Array<string>;
+
+    /**
+     * The URL of a WebSocket proxy for listening TCP sockets, like the
+     * `/listen` route of Ruffle's `ruffle_net_proxy`.
+     *
+     * A browser cannot accept connections. When a SWF uses an AIR
+     * ServerSocket, Ruffle opens a WebSocket to this URL, and the proxy
+     * listens and carries the connections it accepts.
+     *
+     * When not set, listening sockets are not supported.
+     *
+     * @default null
+     */
+    serverSocketProxy?: string | null;
+
+    /**
      * An array of font URLs to eagerly load and provide to Ruffle.
      *
      * These will be fetched by the browser as part of the loading of Flash content, which may slow down load times.
@@ -783,6 +835,17 @@ export interface BaseLoadOptions {
      * This allows you to emulate Adobe AIR or Adobe Flash Player.
      */
     playerRuntime?: PlayerRuntime;
+
+    /**
+     * The application descriptor of the AIR application being played: the
+     * text of the `META-INF/AIR/application.xml` file of its package.
+     *
+     * In the AIR runtime, it is what `NativeApplication.applicationDescriptor`
+     * returns. AIR applications read their own ID and version from it.
+     *
+     * @default null
+     */
+    airApplicationDescriptor?: string | null;
 
     /**
      * An object mapping gamepad button names to ActionScript key codes.

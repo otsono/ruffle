@@ -107,11 +107,31 @@ export function configureBuilder(
     if (isExplicit(config.playerRuntime)) {
         builder.setPlayerRuntime(config.playerRuntime);
     }
+    if (isExplicit(config.airApplicationDescriptor)) {
+        builder.setAirApplicationDescriptor(
+            config.airApplicationDescriptor ?? undefined,
+        );
+    }
 
     if (isExplicit(config.socketProxy)) {
         for (const proxy of config.socketProxy) {
-            builder.addSocketProxy(proxy.host, proxy.port, proxy.proxyUrl);
+            builder.addSocketProxy(
+                proxy.host,
+                proxy.port,
+                proxy.proxyUrl,
+                proxy.secure ?? false,
+            );
         }
+    }
+
+    if (isExplicit(config.datagramProxy)) {
+        builder.setDatagramProxy(config.datagramProxy ?? undefined);
+    }
+    if (isExplicit(config.datagramIceServers)) {
+        builder.setDatagramIceServers(config.datagramIceServers);
+    }
+    if (isExplicit(config.serverSocketProxy)) {
+        builder.setServerSocketProxy(config.serverSocketProxy ?? undefined);
     }
 
     if (isExplicit(config.gamepadButtonMapping)) {

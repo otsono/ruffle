@@ -3,10 +3,12 @@
 //! Ruffle web frontend.
 mod audio;
 mod builder;
+mod direct_link;
 mod external_interface;
 mod input;
 mod log_adapter;
 mod navigator;
+mod net_proxy;
 mod storage;
 mod ui;
 mod zip;
@@ -215,6 +217,9 @@ pub struct SocketProxy {
     port: u16,
 
     proxy_url: String,
+
+    /// Whether the proxy connects to the host with TLS, for a `SecureSocket`.
+    secure: bool,
 }
 
 /// Metadata about the playing SWF file to be passed back to JavaScript.
