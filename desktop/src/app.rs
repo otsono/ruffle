@@ -438,6 +438,30 @@ impl MainWindow {
 /// The exit code the movie asked for, if it asked the application to exit.
 pub static EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+/// Waits for the system to ask the application to end: SIGTERM or SIGINT, or
+/// Ctrl+C on Windows.
+async fn exit_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut terminate), Ok(mut interrupt)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+        ) else {
+            std::future::pending::<()>().await;
+            return;
+        };
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
 pub struct App {
     main_window: Option<MainWindow>,
     runtime: Option<tokio::runtime::Runtime>,
@@ -489,6 +513,15 @@ impl ApplicationHandler<RuffleEvent> for App {
         enter_runtime!(self);
 
         if cause == StartCause::Init {
+            // End the way the Exit menu item does when the system asks, so that
+            // the movie's connections are closed. A second request ends at once.
+            let event_loop_proxy = self.event_loop_proxy.clone();
+            tokio::spawn(async move {
+                exit_signal().await;
+                let _ = event_loop_proxy.send_event(RuffleEvent::ExitRequested);
+                exit_signal().await;
+                std::process::exit(1);
+            });
 
             let movie_url = self.preferences.cli.movie_url.clone();
             let icon_bytes = include_bytes!("../assets/favicon-32.rgba");
