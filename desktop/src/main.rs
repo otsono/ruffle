@@ -204,6 +204,12 @@ fn main() -> Result<(), Error> {
         eprintln!("{:?}", error)
     }
 
+    // The movie asked to exit with this code (`NativeApplication.exit`).
+    let exit_code = app::EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed);
+    if result.is_ok() && exit_code != 0 {
+        std::process::exit(exit_code);
+    }
+
     result
 }
 

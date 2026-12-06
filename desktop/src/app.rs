@@ -435,6 +435,9 @@ impl MainWindow {
     }
 }
 
+/// The exit code the movie asked for, if it asked the application to exit.
+pub static EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 pub struct App {
     main_window: Option<MainWindow>,
     runtime: Option<tokio::runtime::Runtime>,
@@ -486,6 +489,7 @@ impl ApplicationHandler<RuffleEvent> for App {
         enter_runtime!(self);
 
         if cause == StartCause::Init {
+
             let movie_url = self.preferences.cli.movie_url.clone();
             let icon_bytes = include_bytes!("../assets/favicon-32.rgba");
             let icon =

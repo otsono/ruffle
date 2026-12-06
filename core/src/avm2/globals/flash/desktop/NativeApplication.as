@@ -60,9 +60,7 @@ package flash.desktop {
             return false;
         }
 
-        public function exit(exitCode:int = 0):void {
-            stub_method("flash.desktop.NativeApplication", "exit");
-        }
+        public native function exit(exitCode:int = 0):void;
 
         public function get runtimeVersion():String {
             stub_getter("flash.desktop.NativeApplication", "runtimeVersion");

@@ -244,6 +244,11 @@ impl UiBackend for DesktopUiBackend {
         self.clipboard.set_text(content);
     }
 
+    fn exit_application(&mut self, exit_code: i32) {
+        crate::app::EXIT_CODE.store(exit_code, std::sync::atomic::Ordering::Relaxed);
+        let _ = self.event_loop.send_event(RuffleEvent::ExitRequested);
+    }
+
     fn set_fullscreen(&mut self, is_full: bool) -> Result<(), FullscreenError> {
         self.window.set_fullscreen(if is_full {
             Some(Fullscreen::Borderless(None))

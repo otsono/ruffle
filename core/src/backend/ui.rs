@@ -124,6 +124,11 @@ pub trait UiBackend: Any {
 
     fn set_fullscreen(&mut self, is_full: bool) -> Result<(), FullscreenError>;
 
+    /// Asks the application to exit with the given exit code, once the code
+    /// that is running is done (AIR's `NativeApplication.exit`). Does nothing
+    /// where the player can't end the application.
+    fn exit_application(&mut self, _exit_code: i32) {}
+
     /// Displays a message about an error during root movie download.
     /// In particular, on web this can be a CORS error, which we can sidestep
     /// by providing a direct .swf link instead.
