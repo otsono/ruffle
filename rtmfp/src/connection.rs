@@ -416,19 +416,30 @@ impl Connection {
     /// Opens a session with a peer, through the server and at any
     /// addresses already known for it.
     pub fn connect_peer(&mut self, peer_id: [u8; 32], addresses: &[SocketAddr], now: Millis) {
-        let known = self
+        if peer_id == self.peer_id {
+            return;
+        }
+        // A session with the peer may already be open, for another group or
+        // one this end left and joined again.
+        let open = self
             .sessions
-            .values()
-            .any(|session| session.peer_id == Some(peer_id))
-            || self
-                .handshakes
-                .iter()
-                .any(|handshake| matches!(handshake.target, Target::Peer(id) if id == peer_id));
-        if known || peer_id == self.peer_id {
+            .iter()
+            .find(|(_, session)| session.peer_id == Some(peer_id) && !session.closed)
+            .map(|(&id, _)| id);
+        if let Some(session) = open {
+            self.group_peer_opened(session, peer_id, now);
+            return;
+        }
+        if self
+            .handshakes
+            .iter()
+            .any(|handshake| matches!(handshake.target, Target::Peer(id) if id == peer_id))
+        {
             return;
         }
         if self.handshakes.len() >= MAX_HANDSHAKES {
             tracing::debug!("too many handshakes, peer {} not sought", hex(&peer_id));
+            self.group_peer_failed(peer_id);
             self.events.push_back(Event::PeerFailed { peer_id });
             return;
         }
@@ -441,6 +452,7 @@ impl Connection {
             .start_handshake(Target::Peer(peer_id), discriminator, all, now)
             .is_err()
         {
+            self.group_peer_failed(peer_id);
             self.events.push_back(Event::PeerFailed { peer_id });
         }
     }
@@ -776,7 +788,7 @@ impl Connection {
                     peer_id,
                     initiator: true,
                 });
-                self.group_peer_opened(keying.near_id, peer_id, true, now);
+                self.group_peer_opened(keying.near_id, peer_id, now);
             }
         }
         Some(())
@@ -957,7 +969,7 @@ impl Connection {
             peer_id,
             initiator: false,
         });
-        self.group_peer_opened(near_id, peer_id, false, now);
+        self.group_peer_opened(near_id, peer_id, now);
         Some(())
     }
 

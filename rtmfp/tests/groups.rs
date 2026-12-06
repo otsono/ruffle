@@ -81,6 +81,11 @@ impl Server {
             for message in received.messages {
                 self.message(session_id, message);
             }
+            // A member whose group flow ends has left.
+            for flow in received.finished_flows {
+                self.members
+                    .retain(|member| member.session != session_id || member.flow != flow);
+            }
             return;
         }
 
@@ -599,4 +604,45 @@ fn members_of_different_groups_do_not_become_neighbors() {
     }
     assert_eq!(network.clients[a].1.neighbor_count(group), 0);
     assert_eq!(network.clients[b].1.neighbor_count(other), 0);
+}
+
+#[test]
+fn a_member_that_leaves_and_joins_again_is_a_neighbor_again() {
+    let mut network = Network::new();
+    let a = network.connect();
+    let b = network.connect();
+    network.run_until(|network| network.clients.iter().all(|(_, c)| c.is_connected()));
+    let group = network.join(a);
+    network.join(b);
+    network.run_until(|network| network.all_neighbors(group));
+
+    let now = network.now;
+    network.client(b).leave_group(group, now);
+    let gone = Event::NeighborDisconnected {
+        group,
+        peer_id: network.peer_id(b),
+    };
+    network.run_until(|network| network.events[a].contains(&gone));
+    // The session between the two is still open, and is used again.
+    network.join(b);
+    network.run_within(5_000, |network| network.all_neighbors(group));
+}
+
+#[test]
+fn members_that_share_a_session_become_neighbors_in_another_group() {
+    let mut network = Network::new();
+    let a = network.connect();
+    let b = network.connect();
+    network.run_until(|network| network.clients.iter().all(|(_, c)| c.is_connected()));
+    let group = network.join(a);
+    network.join(b);
+    network.run_until(|network| network.all_neighbors(group));
+
+    let other = "G:027f0201010103010c050e6f74686572011b00";
+    let now = network.now;
+    let second = network.client(a).join_group(other, now).unwrap();
+    network.client(b).join_group(other, now).unwrap();
+    network.run_within(5_000, |network| {
+        network.all_neighbors(second) && network.all_neighbors(group)
+    });
 }

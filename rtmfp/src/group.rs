@@ -456,42 +456,33 @@ impl Connection {
         Some(())
     }
 
-    /// A session with a peer opened. If this end started it to reach a
-    /// member of a group, it greets first.
-    pub(crate) fn group_peer_opened(
-        &mut self,
-        session: u32,
-        peer_id: [u8; 32],
-        initiator: bool,
-        now: Millis,
-    ) {
-        if !initiator {
-            return;
+    /// A session with a peer is open. Every group that was seeking the peer
+    /// greets it. This is also how a group reaches a peer that this end
+    /// already has a session with, and a peer whose own handshake won over
+    /// the one this end started.
+    pub(crate) fn group_peer_opened(&mut self, session: u32, peer_id: [u8; 32], now: Millis) {
+        for index in 0..self.groups.len() {
+            let group = &mut self.groups[index];
+            if !group.wanted.contains(&peer_id) {
+                continue;
+            }
+            group.wanted.retain(|wanted| *wanted != peer_id);
+            if group.neighbors.contains_key(&session) || group.neighbors.len() >= MAX_NEIGHBORS {
+                continue;
+            }
+            group.neighbors.insert(
+                session,
+                Neighbor {
+                    peer_id,
+                    flow: None,
+                    their_flow: None,
+                    direct_flow: None,
+                    connected: false,
+                    last_report: now,
+                },
+            );
+            self.greet(index, session, None, now);
         }
-        let Some(index) = self
-            .groups
-            .iter()
-            .position(|group| group.wanted.contains(&peer_id))
-        else {
-            return;
-        };
-        let group = &mut self.groups[index];
-        group.wanted.retain(|wanted| *wanted != peer_id);
-        if group.neighbors.len() >= MAX_NEIGHBORS {
-            return;
-        }
-        group.neighbors.insert(
-            session,
-            Neighbor {
-                peer_id,
-                flow: None,
-                their_flow: None,
-                direct_flow: None,
-                connected: false,
-                last_report: now,
-            },
-        );
-        self.greet(index, session, None, now);
     }
 
     /// A session ended, or a peer closed the flow it talked to this end on.
