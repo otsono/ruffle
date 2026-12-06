@@ -1,0 +1,17 @@
+objectEncoding 3
+  empty: [class EOFError] #2030 Error #2030: End of file was encountered. (position 0)
+  unknown marker: [class RangeError] #2006 Error #2006: The supplied index is out of bounds. (position 1)
+  cut short number: [class EOFError] #2030 Error #2030: End of file was encountered. (position 1)
+  cut short string: [class EOFError] #2030 Error #2030: End of file was encountered. (position 2)
+  cut short array: [class EOFError] #2030 Error #2030: End of file was encountered. (position 4)
+  bad reference: [class RangeError] #2006 Error #2006: The supplied index is out of bounds. (position 2)
+  valid then junk: 5 (position 2)
+objectEncoding 0
+  empty: [class EOFError] #2030 Error #2030: End of file was encountered. (position 0)
+  unknown marker: undefined (position 1)
+  cut short number: [class EOFError] #2030 Error #2030: End of file was encountered. (position 1)
+  cut short string: [class EOFError] #2030 Error #2030: End of file was encountered. (position 3)
+  cut short array: [class EOFError] #2030 Error #2030: End of file was encountered. (position 6)
+  bad reference: [class RangeError] #2006 Error #2006: The supplied index is out of bounds. (position 3)
+  valid then junk: null (position 1)
+frame 8

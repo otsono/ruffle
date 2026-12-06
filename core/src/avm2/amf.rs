@@ -379,6 +379,76 @@ fn get_or_create_value<'gc>(
 }
 
 /// Deserialize a AmfValue to a Value
+/// Reads one value for `readObject`, returning how many bytes were read and
+/// the value. AMF that cannot be decoded is handled as Flash Player does: it
+/// reads up to where the problem is, then throws, or reads `undefined`.
+pub fn read_object<'gc>(
+    activation: &mut Activation<'_, 'gc>,
+    input: &[u8],
+    amf0: bool,
+) -> (usize, Result<Value<'gc>, Error<'gc>>) {
+    use crate::avm2::error::{Error2006Type, make_error_2006, make_error_2030};
+    use flash_lso::amf0::read::AMF0Decoder;
+    use flash_lso::amf3::read::AMF3Decoder;
+    use flash_lso::errors::Error as AmfError;
+    use nom::error::ErrorKind;
+
+    let decoded = if amf0 {
+        AMF0Decoder::default().parse_single_element(input)
+    } else {
+        AMF3Decoder::default().parse_single_element(input)
+    };
+    let error = match decoded {
+        // Nothing comes before the value for an AMF0 reference to point at.
+        Ok((rest, AmfValue::Reference(_))) => {
+            let range_error = make_error_2006(activation, Error2006Type::RangeError);
+            return (input.len() - rest.len(), Err(range_error));
+        }
+        Ok((rest, value)) => {
+            return (
+                input.len() - rest.len(),
+                deserialize_value(activation, &value),
+            );
+        }
+        Err(nom::Err::Incomplete(_)) => {
+            return (input.len(), Err(make_error_2030(activation)));
+        }
+        Err(nom::Err::Error(error) | nom::Err::Failure(error)) => error,
+    };
+    match error {
+        // The data ends before the value does.
+        AmfError::Nom(rest, ErrorKind::Eof) => {
+            (input.len() - rest.len(), Err(make_error_2030(activation)))
+        }
+        // An AMF0 array longer than the data: Flash Player reads its elements
+        // until the data runs out.
+        AmfError::Nom(_, ErrorKind::TooLarge) => (input.len(), Err(make_error_2030(activation))),
+        // A reference to nothing.
+        AmfError::Nom(rest, _) => (
+            input.len() - rest.len(),
+            Err(make_error_2006(activation, Error2006Type::RangeError)),
+        ),
+        // An unknown type marker as the value itself: AMF0 reads it as
+        // `undefined`, AMF3 throws.
+        AmfError::UnsupportedType(marker) if input.first() == Some(&marker) => {
+            if amf0 {
+                (1, Ok(Value::Undefined))
+            } else {
+                (
+                    1,
+                    Err(make_error_2006(activation, Error2006Type::RangeError)),
+                )
+            }
+        }
+        // Anything else that does not hold together. Where the decoder stopped
+        // is not known.
+        _ => (
+            0,
+            Err(make_error_2006(activation, Error2006Type::RangeError)),
+        ),
+    }
+}
+
 pub fn deserialize_value<'gc>(
     activation: &mut Activation<'_, 'gc>,
     val: &AmfValue,

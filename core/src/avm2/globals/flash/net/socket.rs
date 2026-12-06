@@ -9,8 +9,6 @@ use crate::context::UpdateContext;
 use crate::string::AvmString;
 use encoding_rs::Encoding;
 use encoding_rs::UTF_8;
-use flash_lso::amf0::read::AMF0Decoder;
-use flash_lso::amf3::read::AMF3Decoder;
 use flash_lso::types::{AMFVersion, Element};
 use ruffle_macros::istr;
 
@@ -408,32 +406,13 @@ pub fn read_object<'gc>(
         // AMF parsing requires contiguous data.
         let bytes_slice = bytes.make_contiguous();
 
-        let (bytes_left, value) = match socket.object_encoding() {
-            ObjectEncoding::Amf0 => {
-                let mut decoder = AMF0Decoder::default();
-                let (extra, amf) = decoder
-                    .parse_single_element(bytes_slice)
-                    .map_err(|_| "Error: Invalid object")?;
-                (
-                    extra.len(),
-                    crate::avm2::amf::deserialize_value(activation, &amf)?,
-                )
-            }
-            ObjectEncoding::Amf3 => {
-                let mut decoder = AMF3Decoder::default();
-                let (extra, amf) = decoder
-                    .parse_single_element(bytes_slice)
-                    .map_err(|_| "Error: Invalid object")?;
-                (
-                    extra.len(),
-                    crate::avm2::amf::deserialize_value(activation, &amf)?,
-                )
-            }
-        };
+        let amf0 = socket.object_encoding() == ObjectEncoding::Amf0;
+        let (read, value) = crate::avm2::amf::read_object(activation, bytes_slice, amf0);
+        let bytes_left = bytes_slice.len() - read;
 
         let len = bytes.len();
         let _ = bytes.drain(..(len - bytes_left));
-        return Ok(value);
+        return value;
     }
 
     Ok(Value::Undefined)

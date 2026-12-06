@@ -9,8 +9,6 @@ use crate::avm2::parameters::ParametersExt;
 use crate::avm2::value::Value;
 use crate::string::AvmString;
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
-use flash_lso::amf0::read::AMF0Decoder;
-use flash_lso::amf3::read::AMF3Decoder;
 use flash_lso::types::{AMFVersion, Element};
 use ruffle_macros::istr;
 use ruffle_wstr::WString;
@@ -793,31 +791,12 @@ pub fn read_object<'gc>(
             .read_at(bytearray.bytes_available(), bytearray.position())
             .map_err(|e| e.to_avm(activation))?;
 
-        let (bytes_left, value) = match bytearray.object_encoding() {
-            ObjectEncoding::Amf0 => {
-                let mut decoder = AMF0Decoder::default();
-                let (extra, amf) = decoder
-                    .parse_single_element(bytes)
-                    .map_err(|_| "Error: Invalid object")?;
-                (
-                    extra.len(),
-                    crate::avm2::amf::deserialize_value(activation, &amf)?,
-                )
-            }
-            ObjectEncoding::Amf3 => {
-                let mut decoder = AMF3Decoder::default();
-                let (extra, amf) = decoder
-                    .parse_single_element(bytes)
-                    .map_err(|_| "Error: Invalid object")?;
-                (
-                    extra.len(),
-                    crate::avm2::amf::deserialize_value(activation, &amf)?,
-                )
-            }
-        };
+        let amf0 = bytearray.object_encoding() == ObjectEncoding::Amf0;
+        let (read, value) = crate::avm2::amf::read_object(activation, bytes, amf0);
+        let bytes_left = bytes.len() - read;
 
         bytearray.set_position(bytearray.len() - bytes_left);
-        return Ok(value);
+        return value;
     }
 
     Ok(Value::Undefined)
