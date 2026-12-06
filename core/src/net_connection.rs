@@ -280,6 +280,7 @@ impl<'gc> NetConnections<'gc> {
                 connected: false,
                 failed: false,
                 in_status_handler: 0,
+                pending: vec![],
             })),
             groups: vec![],
         };
@@ -315,7 +316,21 @@ impl<'gc> NetConnections<'gc> {
             return false;
         };
         rtmfp.flush();
-        connection.groups.push(JoinedGroup { object: group, id });
+        // NOTE: In Flash Player, `NetGroup` objects for the same group share
+        // one membership: each is told it joined, each dispatches what the
+        // group receives, and the group is only left once all are closed.
+        if connection
+            .groups
+            .iter()
+            .any(|joined| joined.id == id && joined.announced)
+        {
+            rtmfp.pending.push(RtmfpEvent::GroupJoined { group: id });
+        }
+        connection.groups.push(JoinedGroup {
+            object: group,
+            id,
+            announced: false,
+        });
         group.set_group(Some((handle, id)));
         true
     }
@@ -350,19 +365,24 @@ impl<'gc> NetConnections<'gc> {
         Some(rtmfp.connection.as_ref()?.neighbor_count(id))
     }
 
-    /// Leaves the group of a `NetGroup` object.
+    /// Leaves the group of a `NetGroup` object, unless another `NetGroup`
+    /// object is still in it.
     pub fn leave_group(&mut self, group: NetGroupObject<'gc>) {
-        if let Some((rtmfp, id)) = self.find_group(group) {
+        let mut last = true;
+        if let Some((handle, id)) = group.group()
+            && let Some(connection) = self.connections.get_mut(handle)
+        {
+            connection
+                .groups
+                .retain(|joined| !Gc::ptr_eq(joined.object.0, group.0));
+            last = !connection.groups.iter().any(|joined| joined.id == id);
+        }
+        if last && let Some((rtmfp, id)) = self.find_group(group) {
             let now = rtmfp.now();
             if let Some(connection) = &mut rtmfp.connection {
                 connection.leave_group(id, now);
             }
             rtmfp.flush();
-        }
-        if let Some((handle, id)) = group.group()
-            && let Some(connection) = self.connections.get_mut(handle)
-        {
-            connection.groups.retain(|joined| joined.id != id);
         }
         group.set_group(None);
     }
@@ -426,11 +446,13 @@ impl<'gc> NetConnections<'gc> {
             return;
         };
         let groups = connection.groups.clone();
-        let group_object = |id: GroupId| {
+        // Every `NetGroup` object in a group, in the order they were made.
+        let group_objects = |id: GroupId| -> Vec<NetGroupObject<'gc>> {
             groups
                 .iter()
-                .find(|joined| joined.id == id)
+                .filter(|joined| joined.id == id)
                 .map(|joined| joined.object)
+                .collect()
         };
         let text = |context: &mut UpdateContext<'gc>, value: &str| -> Avm2Value<'gc> {
             AvmString::new_utf8(context.gc(), value).into()
@@ -470,38 +492,46 @@ impl<'gc> NetConnections<'gc> {
                 Self::close(context, handle, false);
             }
             RtmfpEvent::GroupJoined { group } => {
-                let Some(group) = group_object(group) else {
-                    return;
-                };
-                let info = vec![
-                    ("level", text(context, "status")),
-                    ("code", text(context, "NetGroup.Connect.Success")),
-                    ("group", Avm2Object::from(group).into()),
-                ];
-                Self::dispatch_connection_status(context, handle, object.into(), info);
+                // Each object is told once, including one made after the group
+                // was joined through another.
+                let mut joined = vec![];
+                for entry in &mut connection.groups {
+                    if entry.id == group && !entry.announced {
+                        entry.announced = true;
+                        joined.push(entry.object);
+                    }
+                }
+                for group in joined {
+                    let info = vec![
+                        ("level", text(context, "status")),
+                        ("code", text(context, "NetGroup.Connect.Success")),
+                        ("group", Avm2Object::from(group).into()),
+                    ];
+                    Self::dispatch_connection_status(context, handle, object.into(), info);
+                }
             }
             RtmfpEvent::NeighborConnected { group, peer_id }
             | RtmfpEvent::NeighborDisconnected { group, peer_id } => {
-                let Some(group) = group_object(group) else {
-                    return;
-                };
                 let code = if matches!(event, RtmfpEvent::NeighborConnected { .. }) {
                     "NetGroup.Neighbor.Connect"
                 } else {
                     "NetGroup.Neighbor.Disconnect"
                 };
-                let info = vec![
-                    ("level", text(context, "status")),
-                    ("code", text(context, code)),
-                    ("neighbor", text(context, &group_address(&peer_id))),
-                    ("peerID", text(context, &ruffle_rtmfp::util::hex(&peer_id))),
-                ];
-                Self::dispatch_status(context, group.into(), info);
+                for group in group_objects(group) {
+                    let info = vec![
+                        ("level", text(context, "status")),
+                        ("code", text(context, code)),
+                        ("neighbor", text(context, &group_address(&peer_id))),
+                        ("peerID", text(context, &ruffle_rtmfp::util::hex(&peer_id))),
+                    ];
+                    Self::dispatch_status(context, group.into(), info);
+                }
             }
             RtmfpEvent::GroupMessage { group, from, data } => {
-                let Some(group) = group_object(group) else {
+                let objects = group_objects(group);
+                if objects.is_empty() {
                     return;
-                };
+                }
                 // A single value, either in AMF0 or in AMF3 after the AMF3 marker.
                 let decoded = if data.first() == Some(&0x11) {
                     AMF3Decoder::default()
@@ -518,21 +548,24 @@ impl<'gc> NetConnections<'gc> {
                     tracing::warn!("A message from a group neighbor could not be read");
                     return;
                 };
-                let message = {
-                    let mut activation = Avm2Activation::from_nothing(context);
-                    match crate::avm2::amf::deserialize_value(&mut activation, &decoded) {
-                        Ok(message) => message,
-                        Err(_) => return,
-                    }
-                };
-                let info = vec![
-                    ("level", text(context, "status")),
-                    ("code", text(context, "NetGroup.SendTo.Notify")),
-                    ("message", message),
-                    ("from", text(context, &group_address(&from))),
-                    ("fromLocal", false.into()),
-                ];
-                Self::dispatch_status(context, group.into(), info);
+                for group in objects {
+                    // Each object gets its own copy of the value.
+                    let message = {
+                        let mut activation = Avm2Activation::from_nothing(context);
+                        match crate::avm2::amf::deserialize_value(&mut activation, &decoded) {
+                            Ok(message) => message,
+                            Err(_) => return,
+                        }
+                    };
+                    let info = vec![
+                        ("level", text(context, "status")),
+                        ("code", text(context, "NetGroup.SendTo.Notify")),
+                        ("message", message),
+                        ("from", text(context, &group_address(&from))),
+                        ("fromLocal", false.into()),
+                    ];
+                    Self::dispatch_status(context, group.into(), info);
+                }
             }
             _ => {}
         }
@@ -721,6 +754,8 @@ struct JoinedGroup<'gc> {
     object: NetGroupObject<'gc>,
     #[collect(require_static)]
     id: GroupId,
+    /// Whether `NetGroup.Connect.Success` was dispatched for the object.
+    announced: bool,
 }
 
 impl NetConnection<'_> {
@@ -897,6 +932,8 @@ pub struct Rtmfp {
     /// The number of `netStatus` events of this connection being dispatched.
     /// `connect()` throws while this is not 0.
     in_status_handler: u32,
+    /// Events to report on the next update, before the protocol's own.
+    pending: Vec<RtmfpEvent>,
 }
 
 impl Debug for Rtmfp {
@@ -927,7 +964,7 @@ impl Rtmfp {
     /// events.
     fn update(&mut self) -> Vec<RtmfpEvent> {
         let now = self.now();
-        let mut events = vec![];
+        let mut events = std::mem::take(&mut self.pending);
         while let Ok(event) = self.incoming.try_recv() {
             match event {
                 DatagramEvent::Opened { remote, local } => {
