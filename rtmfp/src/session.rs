@@ -31,6 +31,11 @@ pub const MAX_WAITING_FRAGMENTS: usize = 256;
 pub const MAX_MESSAGE_SIZE: usize = 1 << 20;
 /// The most receiving flows the far end may have open at once.
 pub const MAX_RECEIVE_FLOWS: usize = 64;
+/// How long a finished receiving flow is kept, to acknowledge repeats of its
+/// end (RFC 7016 section 3.6.3.4).
+const LINGER: Millis = 120_000;
+/// The most finished receiving flows kept at once.
+const MAX_LINGERING_FLOWS: usize = 256;
 /// The most ranges of one acknowledgement looked at.
 const MAX_ACK_RANGES: usize = 256;
 /// How many bytes of a chunk a trace line shows.
@@ -75,6 +80,8 @@ struct ReceiveFlow {
     partial: Option<Vec<u8>>,
     acknowledgement_due: bool,
     finished: bool,
+    /// Once the flow is finished and acknowledged: when it is forgotten.
+    linger_until: Option<Millis>,
 }
 
 /// A whole message taken off a receiving flow.
@@ -472,13 +479,24 @@ impl Session {
                 };
                 *previous = Some((flow_id, sequence, offset));
 
-                let flows = self.receive_flows.len();
+                let flows = self
+                    .receive_flows
+                    .values()
+                    .filter(|flow| flow.linger_until.is_none())
+                    .count();
                 let flow = match self.receive_flows.entry(flow_id) {
                     Entry::Occupied(flow) => flow.into_mut(),
                     Entry::Vacant(vacant) => {
-                        // A flow opens with its metadata; without it this
-                        // is the tail of one already closed.
+                        // A flow opens with its metadata. Without it this is
+                        // the tail of a flow forgotten long ago, so the
+                        // sender is told to give up on it.
                         let Some(signature) = signature else {
+                            let mut report = vec![];
+                            put_vlu(&mut report, flow_id);
+                            put_vlu(&mut report, 0);
+                            let mut chunk = vec![];
+                            put_chunk(&mut chunk, 0x5e, &report);
+                            self.loose_chunks.push(chunk);
                             return Some(());
                         };
                         if flows >= MAX_RECEIVE_FLOWS {
@@ -496,6 +514,7 @@ impl Session {
                             partial: None,
                             acknowledgement_due: false,
                             finished: false,
+                            linger_until: None,
                         })
                     }
                 };
@@ -575,7 +594,11 @@ impl Session {
             }
             0x5e => {
                 let flow_id = chunk.vlu()?;
-                if self.send_flows.remove(&flow_id).is_some() {
+                // For a flow this end closed, that only means the far end has
+                // forgotten it already.
+                if let Some(flow) = self.send_flows.remove(&flow_id)
+                    && !flow.closed
+                {
                     received.refused_flows.push(flow_id);
                 }
             }
@@ -689,7 +712,32 @@ impl Session {
 
         let mut chunks: Vec<Vec<u8>> = std::mem::take(&mut self.loose_chunks);
 
-        let mut done = vec![];
+        // Finished flows are kept a while after their end is acknowledged,
+        // so that a repeat of the end (its acknowledgement was lost) is
+        // acknowledged again rather than taken for a new flow.
+        self.receive_flows
+            .retain(|_, flow| flow.linger_until.is_none_or(|until| now < until));
+        for flow in self.receive_flows.values_mut() {
+            if flow.finished && flow.waiting.is_empty() && flow.linger_until.is_none() {
+                flow.linger_until = Some(now.saturating_add(LINGER));
+            }
+        }
+        let lingering = self
+            .receive_flows
+            .values()
+            .filter(|flow| flow.linger_until.is_some())
+            .count();
+        if lingering > MAX_LINGERING_FLOWS {
+            let mut ends: Vec<(Millis, u64)> = self
+                .receive_flows
+                .iter()
+                .filter_map(|(&id, flow)| Some((flow.linger_until?, id)))
+                .collect();
+            ends.sort_unstable();
+            for (_, id) in ends.into_iter().take(lingering - MAX_LINGERING_FLOWS) {
+                self.receive_flows.remove(&id);
+            }
+        }
         for (&id, flow) in &mut self.receive_flows {
             if !flow.acknowledgement_due {
                 continue;
@@ -719,14 +767,6 @@ impl Session {
             let mut chunk = vec![];
             put_chunk(&mut chunk, 0x51, &payload);
             chunks.push(chunk);
-            if flow.finished && flow.waiting.is_empty() {
-                done.push(id);
-            }
-        }
-        // A finished flow is kept just long enough to acknowledge its end;
-        // a repeat of that end finds no flow and is dropped.
-        for id in done {
-            self.receive_flows.remove(&id);
         }
 
         for (&id, flow) in &mut self.send_flows {
@@ -985,6 +1025,56 @@ mod tests {
         assert!(a.has_work());
         carry(&mut b, &mut a, 20, &[]);
         assert!(!a.has_work());
+    }
+
+    #[test]
+    fn the_end_of_a_flow_is_acknowledged_again_when_its_acknowledgement_is_lost() {
+        let (mut a, mut b) = pair();
+        let flow = a.open_flow(b"\x00TC\x04\x00", None);
+        a.send(flow, b"x");
+        assert_eq!(carry(&mut a, &mut b, 10, &[]).len(), 1);
+        carry(&mut b, &mut a, 20, &[]);
+        a.close_flow(flow);
+        carry(&mut a, &mut b, 30, &[]);
+        // The acknowledgement of the end is lost, so the end goes again.
+        carry(&mut b, &mut a, 40, &[0]);
+        let mut now = 40;
+        while a.has_work() {
+            now += 100;
+            assert!(!a.is_dead(now), "the session died at {now} ms");
+            carry(&mut a, &mut b, now, &[]);
+            carry(&mut b, &mut a, now, &[]);
+        }
+    }
+
+    #[test]
+    fn a_flow_sent_again_from_its_start_is_not_delivered_twice() {
+        let (mut a, mut b) = pair();
+        let flow = a.open_flow(b"\x00TC\x04\x00", None);
+        a.send(flow, b"x");
+        a.close_flow(flow);
+        assert_eq!(carry(&mut a, &mut b, 10, &[]).len(), 1);
+        // Nothing was acknowledged, so the flow goes again with its metadata.
+        carry(&mut b, &mut a, 20, &[0]);
+        assert!(carry(&mut a, &mut b, 600, &[]).is_empty());
+        carry(&mut b, &mut a, 610, &[]);
+        assert!(!a.has_work());
+    }
+
+    #[test]
+    fn the_tail_of_a_forgotten_flow_is_refused() {
+        let (a, mut b) = pair();
+        b.receive(
+            &packet(&[(0x10, &data(FLAG_FINAL, 7, 3, 1, &[]))]),
+            b.address,
+            10,
+        )
+        .unwrap();
+        let mut out = VecDeque::new();
+        b.transmit(10, &mut out);
+        let packet = a.open(&out[0].1).unwrap();
+        let (_, chunks) = split_packet(&packet).unwrap();
+        assert_eq!(chunks, [(0x5e, &[7, 0][..])]);
     }
 
     #[test]
