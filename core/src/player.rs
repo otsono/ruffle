@@ -2607,6 +2607,7 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.flush_shared_objects();
+        self.update(|context| context.net_connections.shut_down());
     }
 }
 

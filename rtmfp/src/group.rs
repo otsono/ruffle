@@ -52,7 +52,7 @@ pub(crate) struct Group {
     /// The specifier without its closing marker: the secret that members
     /// prove to each other they know.
     text: String,
-    id: GroupId,
+    pub(crate) id: GroupId,
     /// The id in hexadecimal, as greetings carry it.
     id_hex: String,
     /// The flow to the server that keeps this end in the group.

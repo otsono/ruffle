@@ -23,6 +23,7 @@ use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -421,9 +422,10 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
                 return;
             }
             let deliver = |from, data| {
-                events
+                // A full queue drops the datagram, as a busy network would.
+                !events
                     .try_send(DatagramEvent::Received { from, data })
-                    .is_ok()
+                    .is_err_and(|err| err.is_closed())
             };
             forward_datagrams(socket, None, outgoing, deliver).await;
         });
@@ -465,9 +467,9 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
         tokio::spawn(async move {
             if let Ok(socket) = UdpSocket::from_std(socket) {
                 let deliver = |from, data| {
-                    sender
+                    !sender
                         .try_send(SocketAction::Datagram(handle, from, data))
-                        .is_ok()
+                        .is_err_and(|err| err.is_closed())
                 };
                 forward_datagrams(socket, peers, outgoing, deliver).await;
             }
@@ -815,6 +817,47 @@ where
         .expect("Oneshot should succeed")
 }
 
+/// How many datagram sockets are still forwarding.
+static FORWARDING: AtomicUsize = AtomicUsize::new(0);
+static FORWARDING_ENDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Counts a datagram socket as forwarding while it lives.
+struct Forwarding;
+
+impl Forwarding {
+    fn start() -> Self {
+        FORWARDING.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Forwarding {
+    fn drop(&mut self) {
+        FORWARDING.fetch_sub(1, Ordering::SeqCst);
+        FORWARDING_ENDED.notify_waiters();
+    }
+}
+
+/// Waits, at most `limit`, for datagram sockets whose player is gone to send
+/// what was queued for them, such as the goodbyes of RTMFP sessions. An app
+/// calls this before it stops the runtime the sockets run on.
+pub async fn finish_sending_datagrams(limit: Duration) {
+    let finished = async {
+        loop {
+            let ended = FORWARDING_ENDED.notified();
+            if FORWARDING.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            ended.await;
+        }
+    };
+    finished
+        .or(async {
+            Timer::after(limit).await;
+        })
+        .await;
+}
+
 /// Forwards datagrams between a socket and the player until the player
 /// drops either channel. If `peers` is set, only datagrams to and from those
 /// addresses are let through.
@@ -825,6 +868,7 @@ async fn forward_datagrams(
     outgoing: Receiver<(SocketAddr, Vec<u8>)>,
     mut deliver: impl FnMut(SocketAddr, Vec<u8>) -> bool,
 ) {
+    let _forwarding = Forwarding::start();
     let allowed = |address: SocketAddr| {
         peers
             .as_ref()
@@ -840,6 +884,13 @@ async fn forward_datagrams(
                     && allowed(from)
                     && !deliver(from, buffer[..len].to_vec())
                 {
+                    // The player is gone. What it queued last (such as the
+                    // goodbye of an RTMFP session) is still sent.
+                    while let Ok((to, data)) = outgoing.recv().await {
+                        if allowed(to) {
+                            let _ = socket.send_to(&data, to).await;
+                        }
+                    }
                     return;
                 }
             }

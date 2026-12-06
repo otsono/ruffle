@@ -486,8 +486,12 @@ impl Connection {
         }
     }
 
-    /// Closes every session.
+    /// Closes every session, after leaving every group.
     pub fn close(&mut self, now: Millis) {
+        let groups: Vec<GroupId> = self.groups.iter().map(|group| group.id).collect();
+        for group in groups {
+            self.leave_group(group, now);
+        }
         for session in self.sessions.values_mut() {
             session.close();
             session.transmit(now, &mut self.out);

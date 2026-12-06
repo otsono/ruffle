@@ -742,6 +742,16 @@ impl ApplicationHandler<RuffleEvent> for App {
             let _ = self.main_window.take();
         }
 
+        // The player is gone, so the datagram sockets it used are closing:
+        // let them send what was queued for them first.
+        if let Some(runtime) = &self.runtime {
+            runtime.block_on(
+                ruffle_frontend_utils::backends::navigator::finish_sending_datagrams(
+                    std::time::Duration::from_millis(500),
+                ),
+            );
+        }
+
         // Manually stop the tokio runtime: this makes sure that any pending Player-bound futures
         // are properly cancelled and put back on the winit event loop before it closes, preventing
         // them from being dropped on the wrong thread and causing a panic.

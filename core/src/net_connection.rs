@@ -129,6 +129,19 @@ pub struct NetConnections<'gc> {
     connections: SlotMap<NetConnectionHandle, NetConnection<'gc>>,
 }
 
+impl NetConnections<'_> {
+    /// Closes the sessions of every RTMFP connection, so that the server and
+    /// peers learn at once that this player is gone, without telling the
+    /// movie. Used when the player shuts down.
+    pub fn shut_down(&mut self) {
+        for connection in self.connections.values_mut() {
+            if let NetConnectionProtocol::Rtmfp(rtmfp) = &mut connection.protocol {
+                rtmfp.shutdown();
+            }
+        }
+    }
+}
+
 impl Default for NetConnections<'_> {
     fn default() -> Self {
         Self {
