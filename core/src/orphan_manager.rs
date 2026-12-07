@@ -23,6 +23,11 @@ pub struct OrphanManager<'gc> {
     /// While this isn't set, every orphan has been constructed since anything changed,
     /// so `construct_frames` doesn't have to visit them.
     needs_construction: bool,
+
+    /// Whether an orphan was added since the list was last cleaned up.
+    /// Only objects that were just added can have to be removed right away
+    /// (see `cleanup_dead_orphans`); the rest is skipped by `each_orphan_obj`.
+    needs_cleanup: bool,
 }
 
 impl<'gc> OrphanManager<'gc> {
@@ -38,6 +43,7 @@ impl<'gc> OrphanManager<'gc> {
     pub fn add_orphan_obj(&mut self, dobj: DisplayObject<'gc>) {
         // A new orphan has not been constructed yet.
         self.needs_construction = true;
+        self.needs_cleanup = true;
 
         // Note: comparing pointers is correct because GcWeak keeps its allocation alive,
         // so the pointers can't overlap by accident.
@@ -92,10 +98,20 @@ impl<'gc> OrphanManager<'gc> {
         }
     }
 
+    /// Like `cleanup_dead_orphans`, for the end of a goto: it does nothing when no orphan was added since
+    /// the last cleanup, which is almost always the case, and visiting every orphan for nothing is
+    /// what a goto would otherwise do.
+    pub fn cleanup_dead_orphans_after_goto(&mut self, mc: &Mutation<'gc>) {
+        if self.needs_cleanup {
+            self.cleanup_dead_orphans(mc);
+        }
+    }
+
     /// Called at the end of `run_all_phases_avm2` - removes any movies
     /// that have been garbage collected, or are no longer orphans
     /// (they've since acquired a parent).
     pub fn cleanup_dead_orphans(&mut self, mc: &Mutation<'gc>) {
+        self.needs_cleanup = false;
         self.orphans_mut().retain(|d| {
             if let Some(dobj) = valid_orphan(*d, mc) {
                 // All clips that become orphaned (have their parent removed, or start out with no parent)
@@ -132,6 +148,7 @@ impl Default for OrphanManager<'_> {
             orphans: Rc::new(Vec::new()),
             // Nothing is known about an orphan that hasn't been added yet.
             needs_construction: true,
+            needs_cleanup: false,
         }
     }
 }

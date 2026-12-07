@@ -230,7 +230,9 @@ pub fn run_inner_goto_frame<'gc>(
     // Instead, we do one cleanup at the end of the frame.
     // This performs special handling of clips which became orphaned as
     // a result of a RemoveObject tag - see `cleanup_dead_orphans` for details.
-    context.orphan_manager.cleanup_dead_orphans(context.gc());
+    context
+        .orphan_manager
+        .cleanup_dead_orphans_after_goto(context.gc());
 
     *context.frame_phase = old_phase;
 }
