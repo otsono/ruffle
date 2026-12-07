@@ -388,7 +388,7 @@ impl<F: FutureSpawner<Error> + 'static, I: NavigatorInterface> NavigatorBackend
 
             let read = async move {
                 loop {
-                    let mut buffer = [0; 4096];
+                    let mut buffer = vec![0; 1 << 20];
 
                     match read.read(&mut buffer).await {
                         Err(e) if e.kind() == ErrorKind::TimedOut => {} // try again later.
