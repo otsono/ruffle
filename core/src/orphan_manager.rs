@@ -64,6 +64,18 @@ impl<'gc> OrphanManager<'gc> {
     /// Runs `construct_frame` for the orphans, unless none of them has anything to construct.
     pub fn construct_frames(context: &mut UpdateContext<'gc>) {
         if !context.orphan_manager.needs_construction {
+            // REVIEW CHECK: what the skipped walk would have found to do.
+            if check_skips() {
+                let mut missed = 0;
+                Self::each_orphan_obj(context, |orphan, _| {
+                    if orphan.needs_frame_construction() {
+                        missed += 1;
+                    }
+                });
+                if missed > 0 {
+                    report_skip(&format!("orphan walk skipped with {missed} orphans to construct"));
+                }
+            }
             return;
         }
 
@@ -104,6 +116,16 @@ impl<'gc> OrphanManager<'gc> {
     pub fn cleanup_dead_orphans_after_goto(&mut self, mc: &Mutation<'gc>) {
         if self.needs_cleanup {
             self.cleanup_dead_orphans(mc);
+        } else if check_skips() {
+            // REVIEW CHECK: orphans the skipped cleanup would have dropped while they still run.
+            let dropped = self
+                .orphans
+                .iter()
+                .filter(|d| valid_orphan(**d, mc).is_some_and(|dobj| !dobj.placed_by_avm2_script()))
+                .count();
+            if dropped > 0 {
+                report_skip(&format!("cleanup skipped that would drop {dropped} live orphans"));
+            }
         }
     }
 
@@ -161,4 +183,22 @@ fn valid_orphan<'gc>(
     mc: &Mutation<'gc>,
 ) -> Option<DisplayObject<'gc>> {
     dobj.upgrade(mc).filter(|dobj| dobj.parent().is_none())
+}
+
+// REVIEW CHECK, not for upstream: RUFFLE_CHECK_SKIPS=log (to RUFFLE_CHECK_LOG) or =panic.
+fn check_skips() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUFFLE_CHECK_SKIPS").is_some())
+}
+
+fn report_skip(what: &str) {
+    if std::env::var("RUFFLE_CHECK_SKIPS").as_deref() == Ok("panic") {
+        panic!("REVIEW CHECK: {what}");
+    }
+    use std::io::Write;
+    if let Some(path) = std::env::var_os("RUFFLE_CHECK_LOG")
+        && let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+    {
+        let _ = writeln!(file, "{what}");
+    }
 }
