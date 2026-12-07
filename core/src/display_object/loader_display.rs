@@ -117,6 +117,7 @@ impl<'gc> TDisplayObject<'gc> for LoaderDisplay<'gc> {
     fn run_frame_scripts(self, context: &mut UpdateContext<'gc>) {
         // Nothing that could run a frame script has changed here since the last time.
         if self.base().frame_scripts_idle() {
+            crate::display_object::review_check_idle(self.into());
             return;
         }
 

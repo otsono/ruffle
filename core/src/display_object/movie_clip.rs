@@ -2541,6 +2541,14 @@ impl<'gc> MovieClip<'gc> {
         }
     }
 
+    /// REVIEW CHECK: whether this clip itself has a pending script or a queued goto.
+    pub fn review_has_own_work(self) -> bool {
+        let queued_goto = self.0.queued_goto.take();
+        let has = queued_goto.is_some();
+        self.0.queued_goto.set(queued_goto);
+        has || self.has_pending_script()
+    }
+
     /// Whether another `run_frame_scripts` would do nothing for this clip and its children.
     fn has_no_frame_scripts_to_run(self) -> bool {
         // `run_local_frame_scripts` runs a pending script and a queued goto, and nothing else.
@@ -2693,6 +2701,7 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
     fn run_frame_scripts(self, context: &mut UpdateContext<'gc>) {
         // Nothing that could run a frame script has changed here since the last time.
         if self.base().frame_scripts_idle() {
+            crate::display_object::review_check_idle(self.into());
             return;
         }
 
