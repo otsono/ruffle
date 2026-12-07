@@ -3369,3 +3369,34 @@ impl<'gc> DisplayObjectWeak<'gc> {
         }
     }
 }
+
+// REVIEW CHECK, not for upstream: RUFFLE_CHECK_SKIPS=log (to RUFFLE_CHECK_LOG) or =panic.
+// Called where a subtree is skipped as idle: reports any clip under it that still has work.
+pub fn review_check_idle(object: DisplayObject<'_>) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("RUFFLE_CHECK_SKIPS").is_some()) {
+        return;
+    }
+    fn has_work(object: DisplayObject<'_>) -> bool {
+        if let Some(clip) = object.as_movie_clip()
+            && clip.review_has_own_work()
+        {
+            return true;
+        }
+        object
+            .as_container()
+            .is_some_and(|container| container.iter_render_list().any(has_work))
+    }
+    if has_work(object) {
+        let what = format!("idle subtree skipped with frame work in it ({:?})", object.name());
+        if std::env::var("RUFFLE_CHECK_SKIPS").as_deref() == Ok("panic") {
+            panic!("REVIEW CHECK: {what}");
+        }
+        use std::io::Write;
+        if let Some(path) = std::env::var_os("RUFFLE_CHECK_LOG")
+            && let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+        {
+            let _ = writeln!(file, "{what}");
+        }
+    }
+}
