@@ -110,14 +110,24 @@ impl<'gc> TDisplayObject<'gc> for LoaderDisplay<'gc> {
     }
 
     fn construct_frame(self, context: &mut UpdateContext<'gc>) {
+        // Nothing changed here since the children were last constructed.
+        if self.base().frame_constructed() {
+            return;
+        }
+
         for child in self.iter_render_list() {
             child.construct_frame(context);
         }
+
+        // Let the next `construct_frame` skip this object if none of its children has anything left to do.
+        self.base().set_frame_constructed(
+            self.iter_render_list()
+                .all(|child| !child.needs_frame_construction()),
+        );
     }
 
     fn needs_frame_construction(self) -> bool {
-        // This isn't kept track of here: `construct_frame` always visits the children.
-        true
+        !self.base().frame_constructed()
     }
 
     fn post_instantiation(
