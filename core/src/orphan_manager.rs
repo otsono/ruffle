@@ -18,6 +18,11 @@ use std::rc::Rc;
 #[collect(no_drop)]
 pub struct OrphanManager<'gc> {
     orphans: Rc<Vec<DisplayObjectWeak<'gc>>>,
+
+    /// Whether an orphan, or one of its children, may have a frame to construct.
+    /// While this isn't set, every orphan has been constructed since anything changed,
+    /// so `construct_frames` doesn't have to visit them.
+    needs_construction: bool,
 }
 
 impl<'gc> OrphanManager<'gc> {
@@ -31,6 +36,9 @@ impl<'gc> OrphanManager<'gc> {
     /// behavior. This should not be called manually - `movie_clip` will
     /// call it when necessary.
     pub fn add_orphan_obj(&mut self, dobj: DisplayObject<'gc>) {
+        // A new orphan has not been constructed yet.
+        self.needs_construction = true;
+
         // Note: comparing pointers is correct because GcWeak keeps its allocation alive,
         // so the pointers can't overlap by accident.
         if self
@@ -39,6 +47,31 @@ impl<'gc> OrphanManager<'gc> {
             .all(|d| !std::ptr::eq(d.as_ptr(), dobj.as_ptr()))
         {
             self.orphans_mut().push(dobj.downgrade());
+        }
+    }
+
+    /// To be called when an orphan, or one of its children, may have a frame to construct.
+    pub fn mark_needs_construction(&mut self) {
+        self.needs_construction = true;
+    }
+
+    /// Runs `construct_frame` for the orphans, unless none of them has anything to construct.
+    pub fn construct_frames(context: &mut UpdateContext<'gc>) {
+        if !context.orphan_manager.needs_construction {
+            return;
+        }
+
+        // Anything that comes up while the orphans are constructed sets this again.
+        context.orphan_manager.needs_construction = false;
+
+        let mut unfinished = false;
+        Self::each_orphan_obj(context, |orphan, context| {
+            orphan.construct_frame(context);
+            unfinished |= orphan.needs_frame_construction();
+        });
+
+        if unfinished {
+            context.orphan_manager.needs_construction = true;
         }
     }
 
@@ -97,6 +130,8 @@ impl Default for OrphanManager<'_> {
     fn default() -> Self {
         Self {
             orphans: Rc::new(Vec::new()),
+            // Nothing is known about an orphan that hasn't been added yet.
+            needs_construction: true,
         }
     }
 }

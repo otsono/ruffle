@@ -390,7 +390,7 @@ impl<'gc> MovieClip<'gc> {
             "Called replace_movie on a clip with LoaderInfo set"
         );
 
-        self.invalidate_frame_construction();
+        self.invalidate_frame_construction(context);
         write.base.base.reset_for_movie_load();
         write.base.base.set_is_root(is_root);
 
@@ -847,11 +847,11 @@ impl<'gc> MovieClip<'gc> {
         self.0.has_pending_script.get()
     }
 
-    pub fn set_has_pending_script(self, value: bool) {
+    pub fn set_has_pending_script(self, context: &mut UpdateContext<'gc>, value: bool) {
         if self.0.has_pending_script.replace(value) != value {
             // `construct_frame` keeps this up to date, so once it has changed,
             // `construct_frame` has to visit this clip again.
-            self.invalidate_frame_construction();
+            self.invalidate_frame_construction(context);
         }
     }
 
@@ -1199,9 +1199,9 @@ impl<'gc> MovieClip<'gc> {
     }
 
     /// This sets the current frame of this MovieClip to a given number.
-    pub fn set_current_frame(self, current_frame: FrameNumber) {
+    pub fn set_current_frame(self, context: &mut UpdateContext<'gc>, current_frame: FrameNumber) {
         self.0.current_frame.set(current_frame);
-        self.invalidate_frame_construction();
+        self.invalidate_frame_construction(context);
     }
 
     /// The amount of frames loaded in this movieclip.
@@ -1549,7 +1549,7 @@ impl<'gc> MovieClip<'gc> {
             self.set_last_queued_script_frame(None);
         }
         // `construct_frame` works out whether the new frame has a script.
-        self.invalidate_frame_construction();
+        self.invalidate_frame_construction(context);
         self.mark_runnable_frame_script(context);
     }
 
@@ -1754,7 +1754,7 @@ impl<'gc> MovieClip<'gc> {
         }
 
         // The frame is about to change, and with it what `construct_frame` has to do.
-        self.invalidate_frame_construction();
+        self.invalidate_frame_construction(context);
 
         // Step through the intermediate frames, and aggregate the deltas of each frame.
         let data = self.0.shared.get().swf_data.clone();
@@ -2218,7 +2218,7 @@ impl<'gc> MovieClip<'gc> {
                     // Ensure newly registered frame scripts are executed,
                     // even if the frame is repeated due to goto.
                     self.set_last_queued_script_frame(None);
-                    self.set_has_pending_script(true);
+                    self.set_has_pending_script(context, true);
                 }
             }
         } else if frame_scripts.len() > index {
@@ -2226,7 +2226,7 @@ impl<'gc> MovieClip<'gc> {
         }
         drop(frame_scripts);
         // `construct_frame` works out whether the current frame has a script.
-        self.invalidate_frame_construction();
+        self.invalidate_frame_construction(context);
         self.mark_runnable_frame_script(context);
     }
 
@@ -2522,7 +2522,7 @@ impl<'gc> MovieClip<'gc> {
                     let callable = Avm2Value::from(callable);
 
                     self.set_last_queued_script_frame(Some(frame_id));
-                    self.set_has_pending_script(false);
+                    self.set_has_pending_script(context, false);
                     self.0
                         .set_flag(MovieClipFlags::EXECUTING_AVM2_FRAME_SCRIPT, true);
 
@@ -2592,7 +2592,7 @@ impl<'gc> MovieClip<'gc> {
 
     fn check_has_pending_script(self, context: &mut UpdateContext<'gc>) {
         let has_pending_script = self.has_frame_script(self.0.current_frame.get());
-        self.set_has_pending_script(has_pending_script);
+        self.set_has_pending_script(context, has_pending_script);
         self.mark_runnable_frame_script(context);
     }
 }
