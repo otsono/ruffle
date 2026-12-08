@@ -875,8 +875,10 @@ impl<'gc> EditText<'gc> {
         }
 
         // Setup new binding.
-        let text = self.0.shared.initial_text.clone().unwrap_or_default();
-        self.set_text(&text, activation.context);
+        // A text field with initial text in its tag goes back to it; one without keeps its text.
+        if let Some(text) = self.0.shared.initial_text.clone() {
+            self.set_html_text(&text, activation.context);
+        }
 
         unlock!(Gc::write(activation.gc(), self.0), EditTextData, variable).set(variable);
         self.try_bind_text_field_variable(activation, true);
@@ -1451,13 +1453,13 @@ impl<'gc> EditText<'gc> {
                                 activation.context,
                             );
                         } else {
-                            // Otherwise, we initialize the property with the text field's text, if it's non-empty.
-                            // Note that HTML text fields are often initialized with an empty <p> tag, which is not considered empty.
-                            let text = self.text();
-                            if !text.is_empty() {
+                            // Otherwise, we initialize the property with the initial text from the tag,
+                            // as written (the HTML source for an HTML field), even when it is empty.
+                            // A text field without initial text leaves the property undefined.
+                            if let Some(text) = self.0.shared.initial_text.clone() {
                                 let _ = object.set(
                                     property,
-                                    AvmString::new(activation.gc(), self.text()),
+                                    AvmString::new(activation.gc(), text),
                                     activation,
                                 );
                             }

@@ -357,12 +357,12 @@ PASSED: typeof(tf.variable) == 'null' [./TextField.as:744]
 PASSED: typeof(tf.variable) == 'null' [./TextField.as:747]
 PASSED: tf.variable == '_level0.inputVar' [./TextField.as:749]
 PASSED: typeof(_level0.inputVar) == 'undefined' [./TextField.as:750]
-FAILED: expected: "hello world" obtained:  [./TextField.as:751]
+PASSED: tf.text == "hello world" [./TextField.as:751]
 PASSED: !_level0.hasOwnProperty('inputVar') [./TextField.as:752]
 PASSED: tf.text == "dynamic variable" [./TextField.as:754]
 PASSED: _level0.inputVar == "back-propagated" [./TextField.as:756]
-FAILED: expected: "back-propagated" obtained:  [./TextField.as:759]
-FAILED: expected: "back-propagated" obtained:  [./TextField.as:761]
+PASSED: tf.text == "back-propagated" [./TextField.as:759]
+PASSED: tf.text == "back-propagated" [./TextField.as:761]
 PASSED: o.t == "back-to-object" [./TextField.as:763]
 PASSED: tf.text == "back-to-object" [./TextField.as:765]
 PASSED: tf.text == "from object again" [./TextField.as:767]
@@ -540,6 +540,6 @@ FAILED: expected: 0 obtained: 3 [./TextField.as:1289]
 PASSED: this[2] == 3 [./TextField.as:1290]
 FAILED: expected: "number" obtained: undefined [./TextField.as:1295]
 PASSED: typeof(this.getTime()) == "undefined" [./TextField.as:1299]
-#passed: 478
-#failed: 53
+#passed: 481
+#failed: 50
 #total tests run: 531
