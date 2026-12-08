@@ -1,0 +1,12 @@
+frame 1 pass 1
+l string [<p>L</p>]
+m string [M]
+frame 2
+frame 1 pass 2
+l undefined [undefined]
+m string [set]
+frame 2
+frame 1 pass 3
+l undefined [undefined]
+m string [set]
+done

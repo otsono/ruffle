@@ -1,0 +1,13 @@
+frame 1
+frame 5 after the goto
+p string [<p>P</p>]
+q string [<p>Q</p>]
+r string [<p>R</p>]
+s string [<p>S</p>]
+rewound to frame 4
+p undefined [undefined]
+q string [zz]
+r undefined [undefined]
+s string [<p>S</p>]
+markers 7 8
+texts [zz] [S]

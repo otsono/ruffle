@@ -1481,6 +1481,31 @@ impl<'gc> EditText<'gc> {
         bound
     }
 
+    /// Creates the variable of a text field that a goto skips over: the field is placed on a
+    /// skipped frame and so is never built, but Flash still sets its variable, in `parent`, to
+    /// the tag's initial text if the variable does not exist yet.
+    pub fn init_skipped_variable(
+        self,
+        context: &mut UpdateContext<'gc>,
+        parent: DisplayObject<'gc>,
+    ) {
+        let (Some(variable_path), Some(text)) =
+            (self.variable(), self.0.shared.initial_text.clone())
+        else {
+            return;
+        };
+        Avm1::run_with_stack_frame_for_display_object(parent, context, |activation| {
+            if let Ok(Some((object, property))) =
+                activation.resolve_variable_path(parent, &variable_path)
+            {
+                let property = AvmString::new(activation.gc(), property);
+                if !object.has_property(activation, property) {
+                    let _ = object.set(property, AvmString::new(activation.gc(), text), activation);
+                }
+            }
+        });
+    }
+
     /// Unsets a bound display object from this text field.
     /// Does not change the unbound text field list.
     /// Caller is responsible for adding this text field to the unbound list, if necessary.
