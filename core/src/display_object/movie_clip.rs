@@ -1764,13 +1764,19 @@ impl<'gc> MovieClip<'gc> {
                 match action {
                     Action::Place(version) => {
                         index += 1;
-                        self.0.goto_place_object(
+                        let placed = self.0.goto_place_object(
                             reader,
                             version,
                             &mut goto_commands,
                             is_rewind,
                             index,
-                        )
+                        )?;
+                        // Flash binds the variable of every text field a forward goto places,
+                        // even one that a later skipped frame removes before it is ever built.
+                        if !is_rewind && let Some(id) = placed {
+                            self.goto_init_text_field_variable(context, id);
+                        }
+                        Ok(())
                     }
                     Action::Remove(version) => self.goto_remove_object(
                         reader,
@@ -2195,6 +2201,20 @@ impl<'gc> MovieClip<'gc> {
             }
         } else if frame_scripts.len() > index {
             frame_scripts[index] = None;
+        }
+    }
+
+    /// Sets up the variable of a text field placed with character `id` during a forward goto.
+    fn goto_init_text_field_variable(self, context: &mut UpdateContext<'gc>, id: CharacterId) {
+        if self.movie().is_action_script_3() {
+            return;
+        }
+        let character = context
+            .library
+            .library_for_movie(self.movie())
+            .and_then(|library| library.character_by_id(id));
+        if let Some(Character::EditText(edit_text)) = character {
+            edit_text.init_skipped_variable(context, self.into());
         }
     }
 
@@ -3443,11 +3463,16 @@ impl<'gc> MovieClipData<'gc> {
         goto_commands: &mut Vec<GotoPlaceObject<'a>>,
         is_rewind: bool,
         index: usize,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<CharacterId>, Error> {
         let swf_ptr = self.shared.get().swf_data.as_ref().as_ptr();
         let tag_ptr = reader.get_ref().as_ptr();
         let tag_start = (tag_ptr.addr() - swf_ptr.addr()) as u64;
         let place_object = read_place_object(reader, version)?;
+
+        let placed = match place_object.action {
+            swf::PlaceObjectAction::Place(id) => Some(id),
+            _ => None,
+        };
 
         // We merge the deltas from this PlaceObject with the previous command.
         let depth: Depth = place_object.depth.into();
@@ -3465,7 +3490,7 @@ impl<'gc> MovieClipData<'gc> {
             goto_commands.push(goto_place);
         }
 
-        Ok(())
+        Ok(placed)
     }
 
     fn initialized(&self) -> bool {
