@@ -875,8 +875,10 @@ impl<'gc> EditText<'gc> {
         }
 
         // Setup new binding.
-        let text = self.0.shared.initial_text.clone().unwrap_or_default();
-        self.set_text(&text, activation.context);
+        // A text field with initial text in its tag goes back to it; one without keeps its text.
+        if let Some(text) = self.0.shared.initial_text.clone() {
+            self.set_html_text(&text, activation.context);
+        }
 
         unlock!(Gc::write(activation.gc(), self.0), EditTextData, variable).set(variable);
         self.try_bind_text_field_variable(activation, true);
@@ -1451,13 +1453,13 @@ impl<'gc> EditText<'gc> {
                                 activation.context,
                             );
                         } else {
-                            // Otherwise, we initialize the property with the text field's text, if it's non-empty.
-                            // Note that HTML text fields are often initialized with an empty <p> tag, which is not considered empty.
-                            let text = self.text();
-                            if !text.is_empty() {
+                            // Otherwise, we initialize the property with the initial text from the tag,
+                            // as written (the HTML source for an HTML field), even when it is empty.
+                            // A text field without initial text leaves the property undefined.
+                            if let Some(text) = self.0.shared.initial_text.clone() {
                                 let _ = object.set(
                                     property,
-                                    AvmString::new(activation.gc(), self.text()),
+                                    AvmString::new(activation.gc(), text),
                                     activation,
                                 );
                             }
@@ -1477,6 +1479,31 @@ impl<'gc> EditText<'gc> {
             },
         );
         bound
+    }
+
+    /// Creates the variable of a text field that a goto skips over: the field is placed on a
+    /// skipped frame and so is never built, but Flash still sets its variable, in `parent`, to
+    /// the tag's initial text if the variable does not exist yet.
+    pub fn init_skipped_variable(
+        self,
+        context: &mut UpdateContext<'gc>,
+        parent: DisplayObject<'gc>,
+    ) {
+        let (Some(variable_path), Some(text)) =
+            (self.variable(), self.0.shared.initial_text.clone())
+        else {
+            return;
+        };
+        Avm1::run_with_stack_frame_for_display_object(parent, context, |activation| {
+            if let Ok(Some((object, property))) =
+                activation.resolve_variable_path(parent, &variable_path)
+            {
+                let property = AvmString::new(activation.gc(), property);
+                if !object.has_property(activation, property) {
+                    let _ = object.set(property, AvmString::new(activation.gc(), text), activation);
+                }
+            }
+        });
     }
 
     /// Unsets a bound display object from this text field.
