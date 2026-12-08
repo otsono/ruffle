@@ -475,7 +475,7 @@ impl<'gc> Object<'gc> {
             return false;
         }
 
-        if let Entry::Occupied(mut entry) = self
+        let deleted = if let Entry::Occupied(mut entry) = self
             .0
             .borrow_mut(activation.gc())
             .properties
@@ -483,9 +483,16 @@ impl<'gc> Object<'gc> {
             && entry.get().can_delete()
         {
             entry.remove_entry();
-            return true;
+            true
+        } else {
+            false
+        };
+
+        // A text field bound to a deleted variable goes blank.
+        if deleted && let Some(dobj) = self.native().as_display_object() {
+            let _ = stage_object::notify_property_change(dobj, name, istr!("").into(), activation);
         }
-        false
+        deleted
     }
 
     /// Define a virtual property onto a given object.

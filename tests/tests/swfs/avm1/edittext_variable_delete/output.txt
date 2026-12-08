@@ -1,0 +1,5 @@
+frame 1 before a=[A] b=[B] c=[C] d=[D] e=[E] h=[H]
+frame 1 after a=[undefined] b=[null] c=[42] d=[] e=[] h=[]
+frame 2 a=[undefined] b=[null] c=[42] d=[] e=[] h=[]
+frame 2 after a=[undefined] b=[null] c=[42] d=[back] e=[] h=[]
+frame 3 a=[undefined] b=[null] c=[42] d=[back] e=[] h=[]
