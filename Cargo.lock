@@ -5145,6 +5145,7 @@ dependencies = [
  "hmac",
  "num-bigint",
  "sha2",
+ "subtle",
  "tracing",
 ]
 

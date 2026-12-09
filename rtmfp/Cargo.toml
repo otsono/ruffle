@@ -18,4 +18,5 @@ cbc = { workspace = true }
 hmac = { workspace = true }
 num-bigint = { workspace = true }
 sha2 = { workspace = true }
+subtle = { workspace = true }
 tracing = { workspace = true }
