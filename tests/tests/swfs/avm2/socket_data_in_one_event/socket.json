@@ -1,0 +1,13 @@
+[
+  {
+    "type": "Send",
+    "payload": [1, 2, 3]
+  },
+  {
+    "type": "Send",
+    "payload": [4, 5]
+  },
+  {
+    "type": "Disconnect"
+  }
+]

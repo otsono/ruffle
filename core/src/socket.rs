@@ -413,6 +413,16 @@ impl<'gc> Sockets<'gc> {
                 }
                 continue;
             }
+            // NOTE: What a socket received since the last update is one
+            // `socketData` event, as in AIR, however many reads the backend
+            // made of it.
+            if let SocketAction::Data(handle, data) = &action
+                && let Some((SocketAction::Data(last, bytes), _)) = actions.last_mut()
+                && last == handle
+            {
+                bytes.extend_from_slice(data);
+                continue;
+            }
             actions.push((action, true));
         }
 

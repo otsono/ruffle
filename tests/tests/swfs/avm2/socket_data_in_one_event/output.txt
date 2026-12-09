@@ -1,0 +1,3 @@
+socketData: bytesLoaded = 5, bytesAvailable = 5
+read 5 bytes, the last is 5
+close
