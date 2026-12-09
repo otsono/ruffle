@@ -1,0 +1,180 @@
+name: SSF2 build
+
+# Builds the self-hosted web package and the desktop player from this branch
+# and publishes them as a release of this fork. Not part of upstream Ruffle.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ssf2-build
+  cancel-in-progress: true
+
+jobs:
+  create-release:
+    name: Create release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@v7
+
+      - name: Pick a tag
+        id: tag
+        run: echo "tag=ssf2-$(date -u +%Y%m%d)-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${{ steps.tag.outputs.tag }}"
+          cat > notes.md <<'EOF'
+          Unofficial build of Ruffle for Super Smash Flash 2: upstream Ruffle plus the changes the game needs that are not in Ruffle yet. Not from the Ruffle team, and no game files are included.
+
+          - `windows`, `macos`, `linux`: the desktop player. Online play needs this one, a browser has no UDP.
+          - `selfhosted`: the web package, to put on a site in place of its `ruffle` folder.
+
+          Start it on your own copy of the game:
+
+          ```
+          ruffle --player-runtime air --tcp-connections allow --filesystem-access-mode allow path/to/SSF2.swf
+          ```
+
+          What works and what does not is in the [README](https://github.com/otsono/ruffle#ruffle-for-super-smash-flash-2).
+
+          The macOS and Windows players are not signed. On macOS, run `xattr -d com.apple.quarantine ruffle` on the downloaded binary before the first start.
+          EOF
+          gh release create "$tag" --target "$GITHUB_SHA" --latest \
+            --title "Ruffle for SSF2 ($tag)" --notes-file notes.md
+
+  build-web:
+    name: Build self-hosted package
+    needs: create-release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+          components: rust-src
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      # wasm-bindgen-cli version must match wasm-bindgen crate version.
+      - name: Install wasm-bindgen
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.127
+
+      - name: Install wasm-opt
+        uses: sigoden/install-binary@v1
+        with:
+          repo: WebAssembly/binaryen
+          tag: version_133
+          name: wasm-opt
+
+      - name: Install node packages
+        working-directory: web
+        run: npm ci
+
+      - name: Build
+        working-directory: web
+        env:
+          BUILD_WASM_MVP: "true"
+        run: |
+          npm run build --workspace=ruffle-core
+          npm run build --workspace=ruffle-selfhosted
+
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${{ needs.create-release.outputs.tag }}"
+          (cd web/packages/selfhosted/dist && zip -r "$GITHUB_WORKSPACE/ruffle-$tag-selfhosted.zip" .)
+          gh release upload "$tag" "ruffle-$tag-selfhosted.zip"
+
+  build-desktop:
+    name: Build desktop ${{ matrix.build_name }}
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build_name: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            features: jpegxr,fontconfig-dlopen
+
+          - build_name: macos-aarch64
+            os: macos-26
+            target: aarch64-apple-darwin
+            deployment_target: "11.0"
+            features: jpegxr,fontconfig-dlopen
+
+          - build_name: macos-x86_64
+            os: macos-26
+            target: x86_64-apple-darwin
+            deployment_target: "10.7"
+            features: jpegxr,fontconfig-dlopen
+
+          - build_name: windows-x86_64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+            rustflags: -Ctarget-feature=+crt-static
+            features: jpegxr
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    steps:
+      - name: Clone repo
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt install -y $(cat .github/linux-dependencies.txt)
+
+      - name: Cargo build
+        run: cargo build --locked --package ruffle_desktop --profile dist --features ${{ matrix.features }} --target ${{ matrix.target }}
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
+
+      - name: Package
+        shell: bash
+        run: |
+          tag="${{ needs.create-release.outputs.tag }}"
+          mkdir package
+          cp README.md LICENSE.md package/
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/${{ matrix.target }}/dist/ruffle_desktop.exe package/ruffle.exe
+            7z a "ruffle-$tag-${{ matrix.build_name }}.zip" ./package/*
+          else
+            cp target/${{ matrix.target }}/dist/ruffle_desktop package/ruffle
+            tar -czvf "ruffle-$tag-${{ matrix.build_name }}.tar.gz" -C package .
+          fi
+
+      - name: Upload
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "${{ needs.create-release.outputs.tag }}" ruffle-*-${{ matrix.build_name }}.*

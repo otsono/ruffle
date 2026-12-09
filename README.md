@@ -16,6 +16,60 @@
   <strong><a href="https://ruffle.rs">website</a> | <a href="https://ruffle.rs/demo">demo</a> | <a href="https://github.com/ruffle-rs/ruffle/releases">nightly builds</a> | <a href="https://github.com/ruffle-rs/ruffle/wiki">wiki</a></strong>
 </p>
 
+# Ruffle for Super Smash Flash 2
+
+This is an unofficial build of [Ruffle](https://ruffle.rs) that runs Super Smash Flash 2, online play included.
+It is upstream Ruffle plus the changes the game needs that are not in Ruffle yet.
+It is not made by the Ruffle team or by the game's developers, and no game files are in it.
+
+## Download
+
+Get the player for your system from the [latest release](https://github.com/otsono/ruffle/releases/latest):
+Windows, macOS (Apple silicon and Intel) and Linux.
+
+The macOS and Windows players are not signed. On macOS, run `xattr -d com.apple.quarantine ruffle` on the downloaded file before the first start.
+
+## Running the game
+
+You need your own copy of the game, from [supersmashflash.com](https://www.supersmashflash.com/).
+Leave it where it is and start the player on the `SSF2.swf` inside it:
+
+```
+ruffle --player-runtime air --tcp-connections allow --filesystem-access-mode allow path/to/SSF2.swf
+```
+
+On macOS the file is at `SSF2.app/Contents/Resources/SSF2.swf`.
+
+## What works
+
+| | |
+|---|---|
+| The game itself | Starts, menus, matches and saves |
+| Online: the lobby | Connects and exchanges messages with the game's lobby server |
+| Online: links between players | All three of the game's link types (RTMFP, UDP, TCP), tested between this build and the real game, either one hosting |
+| Online: a whole match against other players | Not confirmed yet |
+
+Known limits:
+
+* Online play needs the desktop player. A browser has no UDP.
+* Players on different kinds of computer can get slightly different results from the same arithmetic, so a long online match may drift apart.
+* Only macOS has been tried with the game so far. The Windows and Linux players pass Ruffle's tests but have not run the game here.
+
+Found a problem with the game in this build? [Open an issue here](https://github.com/otsono/ruffle/issues), not on Ruffle's tracker.
+
+## What is different from Ruffle
+
+`master` is Ruffle's `master` with these on top:
+
+* AIR networking: `SecureSocket`, `DatagramSocket`, `ServerSocket`, and peer-to-peer `NetConnection` and `NetGroup` over RTMFP.
+* AIR file access for the game's saves and settings.
+* Fixes for behaviour the game depends on.
+
+Each one is being offered to Ruffle as its own change: see the
+[pull requests from this fork](https://github.com/ruffle-rs/ruffle/pulls?q=is%3Apr+author%3Aotsono).
+
+Everything below is Ruffle's own README.
+
 # Ruffle
 
 Ruffle is an Adobe Flash Player emulator written in the Rust programming language.
