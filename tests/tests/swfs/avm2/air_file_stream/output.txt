@@ -1,0 +1,79 @@
+modes: read,write,append,update
+separator: /
+root url: app-storage:/, exists: true, isDirectory: true
+file url: app-storage:/ruffle_probe.dat, name: ruffle_probe.dat, extension: dat, exists: false, isDirectory: false
+size of a missing file: threw [class IOError] #3003
+parent url: app-storage:/
+bytesAvailable before open: threw [class IOError] #2029
+position before open: threw [class IOError] #2029
+read before open: threw [class IOError] #2029
+write before open: threw [class IOError] #2029
+close before open: ok
+open missing for READ: threw [class IOError] #3003
+open with a bad mode: threw [class ArgumentError] #2004
+open null: threw [class TypeError] #2007
+open WRITE: threw [class IOError] #2029
+write: threw [class IOError] #2029
+read while open for WRITE: threw [class IOError] #2029
+endian, objectEncoding: bigEndian, 3
+close: ok, size 7, exists true
+close twice: ok
+write after close: threw [class IOError] #2029
+open READ: position 0, bytesAvailable 7
+read: hello 258, position 7, bytesAvailable 0
+read past the end: threw [class EOFError] #2030
+write while open for READ: threw [class IOError] #2029
+seek and readBytes: 6 bytes, first 101, position 7
+position past the end: 100, bytesAvailable 0
+open again without close: position 0
+APPEND: threw [class IllegalOperationError] #2037
+UPDATE: position at open 0, available 8, reads Hello, size 8
+WRITE truncates: size at open 0, after 1
+truncate: size 2
+UPDATE on a missing file: exists true, size 0
+APPEND on a missing file: exists true
+dir before: exists false, isDirectory false
+write into a missing dir: url app-storage:/ruffle_probe_dir/in/side.txt, exists true, dir exists true, isDirectory true
+open a directory for READ: threw [class IOError] #3006
+deleteFile on a directory: threw [class IOError] #3006
+deleteDirectory true: ok, exists false
+createDirectory: exists true, isDirectory true, after delete false
+deleteFile: exists false
+deleteFile when missing: threw [class IOError] #3003
+resolvePath with ..: app-storage:/b.txt
+resolvePath above the root: app-storage:/
+new File(app-storage url): app-storage:/q.txt
+same object twice: false
+WRITE: position at open: 0
+WRITE: after 5 bytes, position: 5
+WRITE: size on disk while open: 0
+WRITE: seek back and write: 2
+WRITE: seek past the end and write: 9
+WRITE: bytesAvailable: threw [class IOError] #2029
+size after: 9
+content: 104 69 108 108 111 0 0 0 1
+APPEND: position at open: 9
+APPEND: write, position: 10
+APPEND: set position: threw [class IllegalOperationError] #2037
+APPEND: write again, position: 11
+APPEND: bytesAvailable: threw [class IOError] #2029
+APPEND: read: threw [class IOError] #2029
+APPEND: truncate: ok
+size after append: 11
+UPDATE: read then write at the end: position 12, available from 0: 12
+READ: truncate: threw [class IOError] #2029
+readBytes with a length past the end: threw [class EOFError] #2030
+endian set before open is kept: 1, endian littleEndian
+type and extension: null, dat, no dot: null/null
+root parent is a File: false
+resolvePath of a url: app-storage:/app-storage%3A/z.txt
+resolvePath empty: app-storage:/
+resolvePath trailing slash: app-storage:/a/b
+resolvePath backslash: app-storage:/a%5Cb.txt
+resolvePath space: app-storage:/a%20b.txt | a b.txt
+createDirectory nested: parent exists true, true
+deleteDirectory on a missing dir: threw [class IOError] #3003
+deleteDirectory on a file: threw [class IOError] #3007
+createDirectory on a file: threw [class IOError] #3007
+size of a directory: 0
+open WRITE on a directory: threw [class IOError] #3006
