@@ -13,6 +13,10 @@ use std::sync::LazyLock;
 /// The default session key, used until the session keys are derived.
 pub const DEFAULT_KEY: [u8; 16] = *b"Adobe Systems 02";
 
+/// The default key, expanded once.
+pub(crate) static DEFAULT_PACKET_KEY: LazyLock<PacketKey> =
+    LazyLock::new(|| PacketKey::new(&DEFAULT_KEY));
+
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }

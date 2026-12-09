@@ -6,9 +6,14 @@
 //! to send and the events that follow.
 
 pub mod amf0;
+pub mod connection;
 pub mod crypto;
+pub mod group;
 pub mod session;
 pub mod util;
+
+pub use connection::{Config, Connection, Event, Random, RandomError};
+pub use group::GroupId;
 
 /// A point in time, in milliseconds since an arbitrary epoch chosen by the caller.
 pub type Millis = u64;
