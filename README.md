@@ -27,7 +27,8 @@ It is not made by the Ruffle team or by the game's developers, and no game files
 Get the player for your system from the [latest release](https://github.com/otsono/ruffle/releases/latest):
 Windows, macOS (Apple silicon and Intel) and Linux.
 
-The macOS and Windows players are not signed. On macOS, run `xattr -d com.apple.quarantine ruffle` on the downloaded file before the first start.
+The macOS and Windows players are not signed.
+On macOS, run `xattr -d com.apple.quarantine ruffle` on the downloaded file before the first start.
 
 ## Running the game
 
@@ -42,20 +43,23 @@ On macOS the file is at `SSF2.app/Contents/Resources/SSF2.swf`.
 
 ## What works
 
-| | |
-|---|---|
-| The game itself | Starts, menus, matches and saves |
-| Online: the lobby | Connects and exchanges messages with the game's lobby server |
-| Online: links between players | All three of the game's link types (RTMFP, UDP, TCP), tested between this build and the real game, either one hosting |
-| Online: a whole match against other players | Not confirmed yet |
+  | Part                                        | State                                                                                                                 |
+  | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+  | The game itself                             | Starts, menus, matches and saves                                                                                      |
+  | Online: the lobby                           | Connects and exchanges messages with the game's lobby server                                                          |
+  | Online: links between players               | All three of the game's link types (RTMFP, UDP, TCP), tested between this build and the real game, either one hosting |
+  | Online: a whole match against other players | Not confirmed yet                                                                                                     |
 
 Known limits:
 
-* Online play needs the desktop player. A browser has no UDP.
+* Online play needs the desktop player.
+  A browser has no UDP.
 * Players on different kinds of computer can get slightly different results from the same arithmetic, so a long online match may drift apart.
-* Only macOS has been tried with the game so far. The Windows and Linux players pass Ruffle's tests but have not run the game here.
+* Only macOS has been tried with the game so far.
+  The Windows and Linux players pass Ruffle's tests but have not run the game here.
 
-Found a problem with the game in this build? [Open an issue here](https://github.com/otsono/ruffle/issues), not on Ruffle's tracker.
+Found a problem with the game in this build?
+[Open an issue here](https://github.com/otsono/ruffle/issues), not on Ruffle's tracker.
 
 ## What is different from Ruffle
 
