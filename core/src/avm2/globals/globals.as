@@ -357,6 +357,7 @@ include "flash/net/URLVariables.as"
 include "flash/net/XMLSocket.as"
 
 include "flash/filesystem/File.as" // File extends FileReference
+include "flash/filesystem/FileMode.as"
 include "flash/filesystem/FileStream.as"
 
 include "flash/net/drm/AuthenticationMethod.as"
