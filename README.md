@@ -55,8 +55,8 @@ Known limits:
 * Online play needs the desktop player.
   A browser has no UDP.
 * Players on different kinds of computer can get slightly different results from the same arithmetic, so a long online match may drift apart.
-* Only macOS has been tried with the game so far.
-  The Windows and Linux players pass Ruffle's tests but have not run the game here.
+* The game has been run in the macOS and Windows players.
+  The Linux player passes Ruffle's tests but has not run the game yet.
 
 Found a problem with the game in this build?
 [Open an issue here](https://github.com/otsono/ruffle-ssf2/issues), not on Ruffle's tracker.
