@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruffle SSF2 build</title>
+<style>
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; color: #222; background: #fafafa; }
+a.bm { display: inline-block; padding: .5rem 1rem; border: 1px solid #222; border-radius: 4px; color: #222; text-decoration: none; font-weight: 600; cursor: grab; }
+ol { padding-left: 1.2rem; }
+small { color: #666; }
+</style>
+</head>
+<body>
+<h1>Ruffle SSF2 build</h1>
+<p><a class="bm" href="javascript:(async()=&gt;{const B=&quot;https://otsono.github.io/ruffle-ssf2/ruffle/&quot;;const o=document.querySelector(&quot;ruffle-object, ruffle-embed&quot;);const u=o.getAttribute(&quot;data&quot;)||o.getAttribute(&quot;src&quot;);await new Promise((r,j)=&gt;{const s=document.createElement(&quot;script&quot;);s.src=B+&quot;ruffle.js&quot;;s.onload=r;s.onerror=()=&gt;j(new Error(&quot;could not load &quot;+s.src));document.head.appendChild(s)});const p=window.RufflePlayer.newest().createPlayer();p.style.width=o.getAttribute(&quot;width&quot;)+&quot;px&quot;;p.style.height=o.getAttribute(&quot;height&quot;)+&quot;px&quot;;o.replaceWith(p);p.load({url:u,autoplay:&quot;on&quot;,unmuteOverlay:&quot;hidden&quot;,splashScreen:false})})();">Use Ruffle SSF2 build</a></p>
+<ol>
+<li>Drag the button to your bookmarks bar.</li>
+<li>Open a page that is running a game in Ruffle.</li>
+<li>Click the bookmark.</li>
+</ol>
+<p><small>Build ssf2-20261209-8987aaa3 from <a href="https://github.com/otsono/ruffle-ssf2/releases">otsono/ruffle-ssf2</a>. Ruffle is licensed MIT or Apache-2.0.</small></p>
+</body>
+</html>
