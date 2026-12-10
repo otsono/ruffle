@@ -48,7 +48,7 @@ On macOS the file is at `SSF2.app/Contents/Resources/SSF2.swf`.
   | The game itself                             | Starts, menus, matches and saves                                                                                      |
   | Online: the lobby                           | Connects and exchanges messages with the game's lobby server                                                          |
   | Online: links between players               | All three of the game's link types (RTMFP, UDP, TCP), tested between this build and the real game, either one hosting |
-  | Online: a whole match against other players | Not confirmed yet                                                                                                     |
+  | Online: a whole match against other players | Works                                                                                                                 |
 
 Known limits:
 
