@@ -24,7 +24,7 @@ It is not made by the Ruffle team or by the game's developers, and no game files
 
 ## Download
 
-Get the player for your system from the [latest release](https://github.com/otsono/ruffle/releases/latest):
+Get the player for your system from the [latest release](https://github.com/otsono/ruffle-ssf2/releases/latest):
 Windows, macOS (Apple silicon and Intel) and Linux.
 
 The macOS and Windows players are not signed.
@@ -59,7 +59,7 @@ Known limits:
   The Windows and Linux players pass Ruffle's tests but have not run the game here.
 
 Found a problem with the game in this build?
-[Open an issue here](https://github.com/otsono/ruffle/issues), not on Ruffle's tracker.
+[Open an issue here](https://github.com/otsono/ruffle-ssf2/issues), not on Ruffle's tracker.
 
 ## What is different from Ruffle
 

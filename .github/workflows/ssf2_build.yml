@@ -43,7 +43,7 @@ jobs:
           ruffle --player-runtime air --tcp-connections allow --filesystem-access-mode allow path/to/SSF2.swf
           ```
 
-          What works and what does not is in the [README](https://github.com/otsono/ruffle#ruffle-for-super-smash-flash-2).
+          What works and what does not is in the [README](https://github.com/otsono/ruffle-ssf2#ruffle-for-super-smash-flash-2).
 
           The macOS and Windows players are not signed. On macOS, run `xattr -d com.apple.quarantine ruffle` on the downloaded binary before the first start.
           EOF
